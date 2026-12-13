@@ -29,6 +29,14 @@ class InvalidOrderState(Exception):
         super().__init__(message)
 
 
+class CourierServiceUnavailable(Exception):
+    """Raised when every courier tracking request fails."""
+
+    def __init__(self, message: str = "Courier tracking services are unavailable"):
+        self.message = message
+        super().__init__(message)
+
+
 # Stable error codes for common HTTP statuses raised by FastAPI or Starlette.
 HTTP_ERROR_CODES = {
     400: "BAD_REQUEST",
@@ -95,6 +103,18 @@ async def invalid_order_state_handler(
     )
 
 
+async def courier_service_unavailable_handler(
+    request: Request, exc: CourierServiceUnavailable
+) -> JSONResponse:
+    """Map a total courier outage to HTTP 502."""
+    return error_response(
+        request,
+        status.HTTP_502_BAD_GATEWAY,
+        "COURIER_UNAVAILABLE",
+        str(exc),
+    )
+
+
 async def validation_error_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
@@ -147,6 +167,9 @@ def register_exception_handlers(app: FastAPI) -> None:
     """Attach all application-level exception handlers."""
     app.add_exception_handler(OrderNotFound, order_not_found_handler)  # type: ignore[arg-type]
     app.add_exception_handler(InvalidOrderState, invalid_order_state_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(
+        CourierServiceUnavailable, courier_service_unavailable_handler  # type: ignore[arg-type]
+    )
     app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, unexpected_exception_handler)
