@@ -1,14 +1,20 @@
+"""FastAPI application: health check and API-key protected order endpoints."""
+
 from typing import Literal
 
-from fastapi import APIRouter, FastAPI, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Response, status
 
+from tracking_api.config import get_settings
+from tracking_api.deps import get_repository, require_api_key
 from tracking_api.models import OrderCreate, OrderResponse
 from tracking_api.repository import OrderRepository
 
-# Unified Order Tracking API: health check plus order endpoints (M1 and M3).
-
-router = APIRouter(prefix="/v1/orders", tags=["orders"])
-repository = OrderRepository()
+# Every route on this router requires a valid X-API-Key header.
+router = APIRouter(
+    prefix="/v1/orders",
+    tags=["orders"],
+    dependencies=[Depends(require_api_key)],
+)
 
 
 @router.post(
@@ -16,7 +22,11 @@ repository = OrderRepository()
     response_model=OrderResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_order(order: OrderCreate, response: Response) -> OrderResponse:
+def create_order(
+    order: OrderCreate,
+    response: Response,
+    repository: OrderRepository = Depends(get_repository),
+) -> OrderResponse:
     """Create a new order and return its public details."""
     record = repository.create_order(order)
     # Tell the client where the new order can be fetched.
@@ -25,7 +35,10 @@ def create_order(order: OrderCreate, response: Response) -> OrderResponse:
 
 
 @router.get("/{order_id}", response_model=OrderResponse)
-def get_order(order_id: str) -> OrderResponse:
+def get_order(
+    order_id: str,
+    repository: OrderRepository = Depends(get_repository),
+) -> OrderResponse:
     """Return one order by its ID."""
     record = repository.get_order(order_id)
     if record is None:
@@ -39,6 +52,7 @@ def get_order(order_id: str) -> OrderResponse:
 @router.get("", response_model=list[OrderResponse])
 def list_orders(
     response: Response,
+    repository: OrderRepository = Depends(get_repository),
     status_filter: Literal["CREATED", "CANCELLED"] | None = Query(
         default=None, alias="status"
     ),
@@ -56,7 +70,10 @@ def list_orders(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
 )
-def cancel_order(order_id: str) -> Response:
+def cancel_order(
+    order_id: str,
+    repository: OrderRepository = Depends(get_repository),
+) -> Response:
     """Cancel an order unless it already has a shipment in transit."""
     record = repository.get_order(order_id)
     if record is None:
@@ -77,22 +94,26 @@ def cancel_order(order_id: str) -> Response:
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application.
 
-    Using a factory function keeps application setup in one place and makes
-    the app easy to create in tests later.
+    The repository lives on the application instance so it can be injected
+    into routes through deps.py instead of being a global variable.
     """
+    settings = get_settings()
+
     application = FastAPI(
         title="Unified Order Tracking API",
         version="0.1.0",
         description="Track orders from multiple courier partners in one place.",
     )
+    application.state.repository = OrderRepository()
+    application.state.settings = settings
 
-    # Health check endpoint: confirms the service is up and reports its version.
+    # Health check endpoint: public, confirms the service is running.
     @application.get("/health", status_code=200)
     def health_check() -> dict[str, str]:
         """Return the service status and current API version."""
         return {"status": "ok", "version": "0.1.0"}
 
-    # All order routes live under the /v1 prefix.
+    # All order routes live under the /v1 prefix and require an API key.
     application.include_router(router)
     return application
 

@@ -22,9 +22,10 @@ A single API allows the store to:
 
 ## Current scope
 
-The service currently provides a health endpoint plus order endpoints for
-creating, retrieving, listing and cancelling orders. Order request bodies are
-validated with Pydantic models, and orders are stored in memory for now. The
+The service provides a health endpoint plus order endpoints for creating,
+retrieving, listing and cancelling orders. Order request bodies are validated
+with Pydantic models and orders are stored in memory. Configuration is loaded
+from environment variables, and every `/v1` route requires an API key. The
 OpenAPI schema and Swagger UI are generated automatically by FastAPI.
 
 ## Technology stack
@@ -34,6 +35,7 @@ OpenAPI schema and Swagger UI are generated automatically by FastAPI.
 | Python | Programming language (3.10 or newer) |
 | FastAPI | Web framework for building the API |
 | Pydantic | Data validation and settings management |
+| pydantic-settings | Loading configuration from environment variables |
 | Uvicorn | ASGI server used to run the application |
 | HTTPX | HTTP client for service-to-service calls |
 
@@ -44,6 +46,8 @@ order-tracking-api-hemang/
 ├── src/
 │   └── tracking_api/
 │       ├── __init__.py
+│       ├── config.py        # Settings loaded from environment variables
+│       ├── deps.py          # Shared dependencies (repository, API key)
 │       ├── main.py          # FastAPI app factory, health check and order routes
 │       ├── models.py        # Pydantic request and response models
 │       └── repository.py    # In-memory order storage
@@ -81,7 +85,18 @@ python -m pip install -e .
 python -m pip install -r requirements-dev.txt
 ```
 
-### 3. Start the development server
+### 3. Create a local environment file
+
+Copy the example configuration and adjust the values if needed:
+
+```cmd
+copy .env.example .env
+```
+
+The `.env` file is ignored by Git. See [Configuration and API keys](#configuration-and-api-keys)
+for the available variables.
+
+### 4. Start the development server
 
 ```cmd
 uvicorn tracking_api.main:app --reload
@@ -91,6 +106,15 @@ The `--reload` flag restarts the server automatically when source files change.
 The API is available at `http://localhost:8000`.
 
 ## API endpoints
+
+All `/v1` endpoints require a valid API key in the `X-API-Key` request header.
+The `/health` endpoint is public and does not need a key.
+
+```cmd
+curl -i -H "X-API-Key: key-123" http://localhost:8000/v1/orders
+```
+
+Requests with a missing or incorrect key receive `401 Unauthorized`.
 
 ### `GET /health`
 
@@ -139,7 +163,7 @@ Example request body (`order.json`):
 Send it with:
 
 ```cmd
-curl -i -X POST http://localhost:8000/v1/orders -H "Content-Type: application/json" -d @order.json
+curl -i -X POST http://localhost:8000/v1/orders -H "Content-Type: application/json" -H "X-API-Key: key-123" -d @order.json
 ```
 
 Successful response (`201 Created`):
@@ -165,7 +189,7 @@ fetch it directly with the next endpoint.
 Returns one order by its ID.
 
 ```cmd
-curl -i http://localhost:8000/v1/orders/ORD-1001
+curl -i -H "X-API-Key: key-123" http://localhost:8000/v1/orders/ORD-1001
 ```
 
 - `200 OK` when the order exists.
@@ -182,7 +206,7 @@ Returns a page of orders. Optional query parameters:
 | `offset` | `0` | 0 or greater |
 
 ```cmd
-curl -i "http://localhost:8000/v1/orders?status=CREATED&limit=10&offset=0"
+curl -i -H "X-API-Key: key-123" "http://localhost:8000/v1/orders?status=CREATED&limit=10&offset=0"
 ```
 
 Example response (`200 OK`):
@@ -213,7 +237,7 @@ Entity`.
 Cancels an order.
 
 ```cmd
-curl -i -X DELETE http://localhost:8000/v1/orders/ORD-1001
+curl -i -X DELETE -H "X-API-Key: key-123" http://localhost:8000/v1/orders/ORD-1001
 ```
 
 - `204 No Content` on success, with an empty response body.
@@ -224,11 +248,14 @@ curl -i -X DELETE http://localhost:8000/v1/orders/ORD-1001
 
 | Method and path | Success | Errors |
 |-----------------|---------|--------|
-| `GET /health` | `200` | — |
-| `POST /v1/orders` | `201` + `Location` | `422` |
-| `GET /v1/orders/{order_id}` | `200` | `404` |
-| `GET /v1/orders` | `200` + `X-Total-Count` | `422` |
-| `DELETE /v1/orders/{order_id}` | `204` | `404`, `409` |
+| `GET /health` | `200` | - |
+| `POST /v1/orders` | `201` + `Location` | `401`, `422` |
+| `GET /v1/orders/{order_id}` | `200` | `401`, `404` |
+| `GET /v1/orders` | `200` + `X-Total-Count` | `401`, `422` |
+| `DELETE /v1/orders/{order_id}` | `204` | `401`, `404`, `409` |
+
+All `/v1` routes return `401 Unauthorized` when the `X-API-Key` header is
+missing or does not match a configured key.
 
 ## Order storage and API responses
 
@@ -369,15 +396,61 @@ can be inspected and called directly from the browser, without extra tools.
 
 - Interactive documentation: `http://localhost:8000/docs`
 
-## Configuration
+## Configuration and API keys
 
-Environment-based settings are not implemented yet and are planned for a later
-milestone (M4). The application currently uses the values written directly in
-`main.py`.
+Settings are loaded from environment variables using `pydantic-settings`. The
+application also reads a local `.env` file when one is present. Copy the example
+file once and edit the values:
 
-The `.env.example` file only lists the intended placeholder variables and
-contains no secrets. It is not read by the application yet; when configuration
-support is added, it can be copied to `.env` (which is ignored by Git).
+```cmd
+copy .env.example .env
+```
+
+The `.env` file is ignored by Git and must never contain real secrets.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `API_KEYS` | `key-123` | Comma-separated list of accepted API keys |
+| `COURIER_TIMEOUT_SECONDS` | `2.0` | Timeout for each outgoing courier request (must be greater than 0) |
+| `WEBHOOK_SECRET` | `development-secret-change-me` | Shared secret for future courier webhooks |
+
+`API_KEYS` is split on commas, so `API_KEYS=key-123,key-456` accepts both keys.
+Empty or invalid values stop the application at startup with a clear validation
+error instead of running with unsafe configuration.
+
+### API key authentication
+
+Every `/v1` endpoint requires the `X-API-Key` header. The key is checked by a
+reusable FastAPI dependency, so individual route functions never repeat the
+authentication code. `/health` is intentionally public.
+
+Successful request:
+
+```cmd
+curl -i -H "X-API-Key: key-123" http://localhost:8000/v1/orders
+```
+
+Missing key:
+
+```cmd
+curl -i http://localhost:8000/v1/orders
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+```
+
+Incorrect key:
+
+```cmd
+curl -i -H "X-API-Key: wrong-key" http://localhost:8000/v1/orders
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+```
+
+Error responses never include the configured keys.
 
 ## Development tooling
 
