@@ -1,0 +1,26 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Test and coverage reports
+.coverage
+htmlcov/
+
+# Local environment files (real secrets must never be committed)
+.env
+
+# Editor and IDE folders (may contain personal workspace settings)
+.idea/
+.vscode/
+
+# Windows system files
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "order-tracking-api"
+version = "0.1.0"
+description = "Unified Order Tracking API built with FastAPI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+]
+
+# The application code lives in the src/ folder (src layout).
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+src = ["src"]
+
+[tool.ruff.lint]
+# E = style errors, F = pyflakes, I = import sorting
+select = ["E", "F", "I"]
+
+[tool.black]
+line-length = 88
+target-version = ["py310"]
+
+[tool.mypy]
+python_version = "3.10"
+mypy_path = "src"
+packages = ["tracking_api"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
