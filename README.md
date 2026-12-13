@@ -25,8 +25,9 @@ A single API allows the store to:
 The service provides a health endpoint plus order endpoints for creating,
 retrieving, listing and cancelling orders. Order request bodies are validated
 with Pydantic models and orders are stored in memory. Configuration is loaded
-from environment variables, and every `/v1` route requires an API key. The
-OpenAPI schema and Swagger UI are generated automatically by FastAPI.
+from environment variables, every `/v1` route requires an API key, and all
+failures use one JSON error format with a request ID. The OpenAPI schema and
+Swagger UI are generated automatically by FastAPI.
 
 ## Technology stack
 
@@ -48,7 +49,9 @@ order-tracking-api-hemang/
 │       ├── __init__.py
 │       ├── config.py        # Settings loaded from environment variables
 │       ├── deps.py          # Shared dependencies (repository, API key)
+│       ├── errors.py        # Domain exceptions and error handlers
 │       ├── main.py          # FastAPI app factory, health check and order routes
+│       ├── middleware.py    # Request ID middleware
 │       ├── models.py        # Pydantic request and response models
 │       └── repository.py    # In-memory order storage
 ├── .env.example             # Example environment configuration
@@ -256,6 +259,115 @@ curl -i -X DELETE -H "X-API-Key: key-123" http://localhost:8000/v1/orders/ORD-10
 
 All `/v1` routes return `401 Unauthorized` when the `X-API-Key` header is
 missing or does not match a configured key.
+
+## Error responses
+
+Every failure uses the same JSON structure. The `details` list is included only
+when it helps explain the problem (for example, validation errors).
+
+```json
+{
+  "error": {
+    "code": "ERROR_CODE",
+    "message": "Human-readable error message",
+    "details": [],
+    "request_id": "req-example"
+  }
+}
+```
+
+### Error codes
+
+| HTTP status | Code | Meaning |
+|-------------|------|---------|
+| `401` | `UNAUTHORIZED` | API key is missing or incorrect |
+| `404` | `ORDER_NOT_FOUND` | The requested order does not exist |
+| `404` | `NOT_FOUND` | The requested route does not exist |
+| `409` | `INVALID_ORDER_STATE` | The order cannot be changed in its current state |
+| `422` | `VALIDATION_ERROR` | The request body or query parameters are invalid |
+| `500` | `INTERNAL` | An unexpected server error occurred |
+
+### Request IDs
+
+Every response, including successful ones, contains an `X-Request-ID` header.
+The middleware in `middleware.py` keeps an incoming `X-Request-ID` header when
+the client supplies one, otherwise it generates an ID such as `req-7f3a91`. The
+same ID appears in the response header and in the error JSON, which makes it
+easy to correlate a client error with server logs.
+
+### Examples
+
+Validation error (`422`):
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "details": [
+      {
+        "field": "phone",
+        "issue": "String should match pattern '^[6-9][0-9]{9}$'"
+      }
+    ],
+    "request_id": "req-7f3a91"
+  }
+}
+```
+
+Order not found (`404`):
+
+```json
+{
+  "error": {
+    "code": "ORDER_NOT_FOUND",
+    "message": "Order ORD-9999 not found",
+    "request_id": "req-81bc02"
+  }
+}
+```
+
+Invalid order state (`409`):
+
+```json
+{
+  "error": {
+    "code": "INVALID_ORDER_STATE",
+    "message": "Order cannot be cancelled in its current state",
+    "request_id": "req-example"
+  }
+}
+```
+
+Authentication error (`401`):
+
+```json
+{
+  "error": {
+    "code": "UNAUTHORIZED",
+    "message": "Invalid or missing API key",
+    "request_id": "req-c19d44"
+  }
+}
+```
+
+Unexpected error (`500`):
+
+```json
+{
+  "error": {
+    "code": "INTERNAL",
+    "message": "Internal server error",
+    "request_id": "req-c19d44"
+  }
+}
+```
+
+### Unexpected exceptions
+
+Unexpected exceptions are logged on the server with their traceback. The client
+only receives the generic `INTERNAL` response shown above, so stack traces and
+internal exception messages are never exposed.
 
 ## Order storage and API responses
 
