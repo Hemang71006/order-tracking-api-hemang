@@ -1,13 +1,19 @@
 """FastAPI application: health check, orders and courier tracking endpoints."""
 
+import asyncio
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Literal
+from typing import Any, AsyncIterator, Literal
 
 import httpx
+import requests
 from fastapi import APIRouter, Depends, FastAPI, Query, Response, status
 
 from tracking_api.config import Settings, get_settings
-from tracking_api.couriers import fetch_tracking
+from tracking_api.couriers import (
+    COURIER_BASE_URL,
+    COURIER_NAMES,
+    fetch_tracking,
+)
 from tracking_api.deps import get_http_client, get_repository, require_api_key
 from tracking_api.errors import (
     CourierServiceUnavailable,
@@ -25,6 +31,49 @@ router = APIRouter(
     tags=["orders"],
     dependencies=[Depends(require_api_key)],
 )
+
+# Demonstration routes are kept separate from the production API routes.
+demo_router = APIRouter(prefix="/demo", tags=["demo"])
+
+
+def _call_courier_blocking(courier: str, order_id: str) -> dict[str, Any]:
+    """Call one courier with the synchronous requests library."""
+    url = f"{COURIER_BASE_URL}/{courier}/track/{order_id}"
+    response = requests.get(url, timeout=5)
+    response.raise_for_status()
+    return response.json()
+
+
+@demo_router.get("/blocking/{order_id}")
+async def demonstration_blocking(order_id: str) -> dict[str, Any]:
+    """Demonstration only: synchronous calls block the event loop."""
+    results = [_call_courier_blocking(courier, order_id) for courier in COURIER_NAMES]
+    return {"mode": "blocking", "results": results}
+
+
+@demo_router.get("/to-thread/{order_id}")
+async def demonstration_to_thread(order_id: str) -> dict[str, Any]:
+    """Demonstration: move synchronous calls to worker threads."""
+    results = await asyncio.gather(
+        *(
+            asyncio.to_thread(_call_courier_blocking, courier, order_id)
+            for courier in COURIER_NAMES
+        )
+    )
+    return {"mode": "to_thread", "results": list(results)}
+
+
+@demo_router.get("/async/{order_id}")
+async def demonstration_async(
+    order_id: str,
+    client: httpx.AsyncClient = Depends(get_http_client),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Demonstration: native async HTTP, the production approach."""
+    results, errors = await fetch_tracking(
+        client, order_id, settings.courier_timeout_seconds
+    )
+    return {"mode": "async", "results": results, "errors": errors}
 
 
 @asynccontextmanager
@@ -159,6 +208,8 @@ def create_app() -> FastAPI:
 
     # All order routes live under the /v1 prefix and require an API key.
     application.include_router(router)
+    # Demo routes are public and exist only for the async comparison.
+    application.include_router(demo_router)
     return application
 
 
