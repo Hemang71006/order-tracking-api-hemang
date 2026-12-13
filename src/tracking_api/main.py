@@ -2,10 +2,16 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, FastAPI, Query, Response, status
 
 from tracking_api.config import get_settings
 from tracking_api.deps import get_repository, require_api_key
+from tracking_api.errors import (
+    InvalidOrderState,
+    OrderNotFound,
+    register_exception_handlers,
+)
+from tracking_api.middleware import RequestIDMiddleware
 from tracking_api.models import OrderCreate, OrderResponse
 from tracking_api.repository import OrderRepository
 
@@ -42,10 +48,7 @@ def get_order(
     """Return one order by its ID."""
     record = repository.get_order(order_id)
     if record is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Order not found",
-        )
+        raise OrderNotFound(order_id)
     return OrderResponse(**record)
 
 
@@ -77,15 +80,9 @@ def cancel_order(
     """Cancel an order unless it already has a shipment in transit."""
     record = repository.get_order(order_id)
     if record is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Order not found",
-        )
+        raise OrderNotFound(order_id)
     if repository.is_in_transit(order_id):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Order cannot be cancelled while a shipment is in transit",
-        )
+        raise InvalidOrderState("Order cannot be cancelled in its current state")
 
     repository.cancel_order(order_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -106,6 +103,10 @@ def create_app() -> FastAPI:
     )
     application.state.repository = OrderRepository()
     application.state.settings = settings
+
+    # Give every request an ID and format all errors with one contract.
+    application.add_middleware(RequestIDMiddleware)
+    register_exception_handlers(application)
 
     # Health check endpoint: public, confirms the service is running.
     @application.get("/health", status_code=200)
