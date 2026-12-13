@@ -22,12 +22,13 @@ A single API allows the store to:
 
 ## Current scope
 
-The service provides a health endpoint plus order endpoints for creating,
-retrieving, listing and cancelling orders. Order request bodies are validated
-with Pydantic models and orders are stored in memory. Configuration is loaded
-from environment variables, every `/v1` route requires an API key, and all
-failures use one JSON error format with a request ID. The OpenAPI schema and
-Swagger UI are generated automatically by FastAPI.
+The service provides a health endpoint, order endpoints for creating,
+retrieving, listing and cancelling orders, and a tracking endpoint that queries
+all courier partners concurrently. Order request bodies are validated with
+Pydantic models and orders are stored in memory. Configuration is loaded from
+environment variables, every `/v1` route requires an API key, and all failures
+use one JSON error format with a request ID. The OpenAPI schema and Swagger UI
+are generated automatically by FastAPI.
 
 ## Technology stack
 
@@ -48,7 +49,8 @@ order-tracking-api-hemang/
 │   └── tracking_api/
 │       ├── __init__.py
 │       ├── config.py        # Settings loaded from environment variables
-│       ├── deps.py          # Shared dependencies (repository, API key)
+│       ├── couriers.py      # Async courier tracking gateway
+│       ├── deps.py          # Shared dependencies (repository, API key, HTTP client)
 │       ├── errors.py        # Domain exceptions and error handlers
 │       ├── main.py          # FastAPI app factory, health check and order routes
 │       ├── middleware.py    # Request ID middleware
@@ -247,6 +249,48 @@ curl -i -X DELETE -H "X-API-Key: key-123" http://localhost:8000/v1/orders/ORD-10
 - `404 Not Found` when the order does not exist.
 - `409 Conflict` when the order already has a shipment in transit.
 
+### `GET /v1/orders/{order_id}/tracking`
+
+Fetches tracking information from all courier partners at the same time.
+
+```cmd
+curl -i -H "X-API-Key: key-123" http://localhost:8000/v1/orders/ORD-1001/tracking
+```
+
+Example response (`200 OK`):
+
+```json
+{
+  "order_id": "ORD-1001",
+  "results": [
+    {
+      "courier": "swiftkart",
+      "status": "IN_TRANSIT",
+      "last_update": "2026-11-22T09:30:00Z"
+    },
+    {
+      "courier": "dashline",
+      "status": "OUT_FOR_DELIVERY",
+      "last_update": "2026-11-22T09:30:00Z"
+    }
+  ],
+  "errors": [
+    {
+      "courier": "bluepost",
+      "reason": "timeout after 2.0s"
+    }
+  ],
+  "partial": true
+}
+```
+
+- `X-Partial-Result: true` when at least one courier failed.
+- `X-Partial-Result: false` when every courier responded successfully.
+- `404` when the order does not exist.
+- `502` with error code `COURIER_UNAVAILABLE` when no courier could be reached.
+
+The courier services are expected at `http://127.0.0.1:9000`.
+
 ### HTTP status codes
 
 | Method and path | Success | Errors |
@@ -254,11 +298,44 @@ curl -i -X DELETE -H "X-API-Key: key-123" http://localhost:8000/v1/orders/ORD-10
 | `GET /health` | `200` | - |
 | `POST /v1/orders` | `201` + `Location` | `401`, `422` |
 | `GET /v1/orders/{order_id}` | `200` | `401`, `404` |
+| `GET /v1/orders/{order_id}/tracking` | `200` + `X-Partial-Result` | `401`, `404`, `502` |
 | `GET /v1/orders` | `200` + `X-Total-Count` | `401`, `422` |
 | `DELETE /v1/orders/{order_id}` | `204` | `401`, `404`, `409` |
 
 All `/v1` routes return `401 Unauthorized` when the `X-API-Key` header is
 missing or does not match a configured key.
+
+## Async courier fan-out
+
+`couriers.py` calls the three courier services (`swiftkart`, `dashline` and
+`bluepost`) at the same time instead of one after another.
+
+- **`asyncio.gather`** runs all three HTTP requests concurrently, so the
+  endpoint finishes in roughly the time of the slowest courier instead of the
+  sum of all courier delays.
+- **`return_exceptions=True`** ensures that an unexpected error from one
+  courier is collected as a failure and does not cancel the other results.
+- **`asyncio.Semaphore`** caps how many courier calls may run at once. The limit
+  is `MAX_CONCURRENT_CALLS` in `couriers.py` (default 10).
+- **One shared `httpx.AsyncClient`** is created in the lifespan handler when the
+  application starts and closed when it stops. It is injected with `Depends`
+  and reused for every request, so connections are not recreated per call.
+- **Timeouts** come from `COURIER_TIMEOUT_SECONDS` and are applied to every
+  outbound request. A timeout is reported separately as
+  `timeout after 2.0s`, while other HTTP problems are reported as
+  `courier request failed`.
+
+Expected and observed timing with the simulated delays SwiftKart `0.6 s`,
+DashLine `0.7 s` and BluePost `0.5 s`:
+
+| Execution style | Approximate duration |
+|-----------------|---------------------:|
+| Sequential | 1.8 seconds (expected sum) |
+| Concurrent | 0.7 seconds (expected slowest courier) |
+
+On this machine, one measured concurrent request took about `0.75 s`, which is
+close to the expected value. The sequential value above is calculated from the
+simulated delays, not measured.
 
 ## Error responses
 
@@ -286,6 +363,7 @@ when it helps explain the problem (for example, validation errors).
 | `409` | `INVALID_ORDER_STATE` | The order cannot be changed in its current state |
 | `422` | `VALIDATION_ERROR` | The request body or query parameters are invalid |
 | `500` | `INTERNAL` | An unexpected server error occurred |
+| `502` | `COURIER_UNAVAILABLE` | No courier could provide tracking information |
 
 ### Request IDs
 

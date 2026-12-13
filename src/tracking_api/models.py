@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -62,3 +63,27 @@ class OrderResponse(BaseModel):
     order_id: str
     status: Literal["CREATED", "CANCELLED"]
     total: Decimal
+
+
+class CourierTrackingResult(BaseModel):
+    """Tracking information returned by one courier."""
+
+    courier: str
+    status: str
+    last_update: datetime
+
+
+class CourierError(BaseModel):
+    """A courier that could not provide tracking information."""
+
+    courier: str
+    reason: str
+
+
+class TrackingResponse(BaseModel):
+    """Combined tracking results from all couriers."""
+
+    order_id: str
+    results: list[CourierTrackingResult]
+    errors: list[CourierError]
+    partial: bool

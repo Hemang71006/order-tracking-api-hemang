@@ -1,5 +1,6 @@
-"""Shared FastAPI dependencies for storage and API key authentication."""
+"""Shared FastAPI dependencies for storage, HTTP client and authentication."""
 
+import httpx
 from fastapi import Depends, HTTPException, Request, Security, status
 from fastapi.security import APIKeyHeader
 
@@ -14,6 +15,11 @@ api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 def get_repository(request: Request) -> OrderRepository:
     """Return the repository created for the current application instance."""
     return request.app.state.repository
+
+
+def get_http_client(request: Request) -> httpx.AsyncClient:
+    """Return the shared HTTP client created during application startup."""
+    return request.app.state.http_client
 
 
 def require_api_key(

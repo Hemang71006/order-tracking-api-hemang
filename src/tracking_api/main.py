@@ -1,18 +1,22 @@
-"""FastAPI application: health check and API-key protected order endpoints."""
+"""FastAPI application: health check, orders and courier tracking endpoints."""
 
-from typing import Literal
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, Literal
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, Query, Response, status
 
-from tracking_api.config import get_settings
-from tracking_api.deps import get_repository, require_api_key
+from tracking_api.config import Settings, get_settings
+from tracking_api.couriers import fetch_tracking
+from tracking_api.deps import get_http_client, get_repository, require_api_key
 from tracking_api.errors import (
+    CourierServiceUnavailable,
     InvalidOrderState,
     OrderNotFound,
     register_exception_handlers,
 )
 from tracking_api.middleware import RequestIDMiddleware
-from tracking_api.models import OrderCreate, OrderResponse
+from tracking_api.models import OrderCreate, OrderResponse, TrackingResponse
 from tracking_api.repository import OrderRepository
 
 # Every route on this router requires a valid X-API-Key header.
@@ -21,6 +25,14 @@ router = APIRouter(
     tags=["orders"],
     dependencies=[Depends(require_api_key)],
 )
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Create one shared HTTP client for courier calls and close it on shutdown."""
+    application.state.http_client = httpx.AsyncClient()
+    yield
+    await application.state.http_client.aclose()
 
 
 @router.post(
@@ -50,6 +62,36 @@ def get_order(
     if record is None:
         raise OrderNotFound(order_id)
     return OrderResponse(**record)
+
+
+@router.get("/{order_id}/tracking", response_model=TrackingResponse)
+async def get_order_tracking(
+    order_id: str,
+    response: Response,
+    repository: OrderRepository = Depends(get_repository),
+    client: httpx.AsyncClient = Depends(get_http_client),
+    settings: Settings = Depends(get_settings),
+) -> TrackingResponse:
+    """Fetch tracking information from all couriers concurrently."""
+    if repository.get_order(order_id) is None:
+        raise OrderNotFound(order_id)
+
+    results, errors = await fetch_tracking(
+        client, order_id, settings.courier_timeout_seconds
+    )
+
+    # If every courier failed, report a service failure instead of empty data.
+    if not results:
+        raise CourierServiceUnavailable()
+
+    partial = bool(errors)
+    response.headers["X-Partial-Result"] = "true" if partial else "false"
+    return TrackingResponse(
+        order_id=order_id,
+        results=results,
+        errors=errors,
+        partial=partial,
+    )
 
 
 @router.get("", response_model=list[OrderResponse])
@@ -100,6 +142,7 @@ def create_app() -> FastAPI:
         title="Unified Order Tracking API",
         version="0.1.0",
         description="Track orders from multiple courier partners in one place.",
+        lifespan=lifespan,
     )
     application.state.repository = OrderRepository()
     application.state.settings = settings
