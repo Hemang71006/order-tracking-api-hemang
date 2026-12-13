@@ -22,10 +22,10 @@ A single API allows the store to:
 
 ## Current scope
 
-The service currently provides a FastAPI application with a health endpoint
-that reports the service status and version, plus validated Pydantic request
-models for creating orders. The OpenAPI schema and Swagger UI are generated
-automatically by FastAPI.
+The service currently provides a health endpoint plus order endpoints for
+creating, retrieving, listing and cancelling orders. Order request bodies are
+validated with Pydantic models, and orders are stored in memory for now. The
+OpenAPI schema and Swagger UI are generated automatically by FastAPI.
 
 ## Technology stack
 
@@ -44,8 +44,9 @@ order-tracking-api-hemang/
 ├── src/
 │   └── tracking_api/
 │       ├── __init__.py
-│       ├── main.py          # FastAPI application factory and /health endpoint
-│       └── models.py        # Pydantic request models and validation
+│       ├── main.py          # FastAPI app factory, health check and order routes
+│       ├── models.py        # Pydantic request and response models
+│       └── repository.py    # In-memory order storage
 ├── .env.example             # Example environment configuration
 ├── .gitignore
 ├── pyproject.toml           # Project metadata and tool configuration
@@ -108,7 +109,163 @@ Response (`200 OK`):
 }
 ```
 
-## Order request validation (M2)
+### `POST /v1/orders`
+
+Creates a new order after validating the request body.
+
+Example request body (`order.json`):
+
+```json
+{
+  "customer_name": "Asha",
+  "phone": "9876543210",
+  "address": {
+    "line1": "12 Anna Salai",
+    "city": "Chennai",
+    "pincode": "600002"
+  },
+  "items": [
+    {
+      "sku": "SKU-1",
+      "qty": 2,
+      "unit_price": "249.50"
+    }
+  ],
+  "payment_mode": "COD",
+  "cod_amount": "499.00"
+}
+```
+
+Send it with:
+
+```cmd
+curl -i -X POST http://localhost:8000/v1/orders -H "Content-Type: application/json" -d @order.json
+```
+
+Successful response (`201 Created`):
+
+```http
+HTTP/1.1 201 Created
+Location: /v1/orders/ORD-1001
+```
+
+```json
+{
+  "order_id": "ORD-1001",
+  "status": "CREATED",
+  "total": "499.00"
+}
+```
+
+The `Location` header contains the URL of the new order, so the client can
+fetch it directly with the next endpoint.
+
+### `GET /v1/orders/{order_id}`
+
+Returns one order by its ID.
+
+```cmd
+curl -i http://localhost:8000/v1/orders/ORD-1001
+```
+
+- `200 OK` when the order exists.
+- `404 Not Found` when no order has that ID.
+
+### `GET /v1/orders`
+
+Returns a page of orders. Optional query parameters:
+
+| Parameter | Default | Rules |
+|-----------|---------|-------|
+| `status` | all orders | `CREATED` or `CANCELLED` |
+| `limit` | `10` | between 1 and 100 |
+| `offset` | `0` | 0 or greater |
+
+```cmd
+curl -i "http://localhost:8000/v1/orders?status=CREATED&limit=10&offset=0"
+```
+
+Example response (`200 OK`):
+
+```http
+HTTP/1.1 200 OK
+X-Total-Count: 1
+```
+
+```json
+[
+  {
+    "order_id": "ORD-1001",
+    "status": "CREATED",
+    "total": "499.00"
+  }
+]
+```
+
+`X-Total-Count` is the total number of orders that match the filter **before**
+pagination is applied, so the client can calculate how many pages exist.
+
+Invalid pagination values (for example `limit=0`) return `422 Unprocessable
+Entity`.
+
+### `DELETE /v1/orders/{order_id}`
+
+Cancels an order.
+
+```cmd
+curl -i -X DELETE http://localhost:8000/v1/orders/ORD-1001
+```
+
+- `204 No Content` on success, with an empty response body.
+- `404 Not Found` when the order does not exist.
+- `409 Conflict` when the order already has a shipment in transit.
+
+### HTTP status codes
+
+| Method and path | Success | Errors |
+|-----------------|---------|--------|
+| `GET /health` | `200` | — |
+| `POST /v1/orders` | `201` + `Location` | `422` |
+| `GET /v1/orders/{order_id}` | `200` | `404` |
+| `GET /v1/orders` | `200` + `X-Total-Count` | `422` |
+| `DELETE /v1/orders/{order_id}` | `204` | `404`, `409` |
+
+## Order storage and API responses
+
+### In-memory repository
+
+Orders are kept in a Python dictionary inside `repository.py`. The repository
+is separate from the FastAPI routes and provides methods to create, find, list
+and cancel orders. This storage is temporary: every restart of the server
+starts with an empty dictionary and the first generated order is `ORD-1001`.
+No database is used at this stage.
+
+### Order creation flow
+
+1. FastAPI validates the request body with the `OrderCreate` model.
+2. The repository calculates the total from the items using `Decimal`.
+3. A sequential order ID such as `ORD-1001` is assigned.
+4. The order status is set to `CREATED` and the order is stored.
+5. The API returns `201 Created` with the public order details and a
+   `Location` header.
+
+### Order statuses and cancellation
+
+New orders start as `CREATED`. Cancelling an order changes its status to
+`CANCELLED`. The repository also tracks an internal "shipment in transit" flag;
+when it is set for an order, cancellation is refused with `409 Conflict`
+because the parcel has already left the warehouse.
+
+### Response models
+
+Endpoints declare `response_model=OrderResponse`. This model exposes only the
+public fields `order_id`, `status` and `total`. Internal information stored in
+the repository, such as customer details, address, items, payment mode and the
+shipment flag, is never included in API responses. Declaring a response model
+also documents the response shape in Swagger UI and guarantees that the actual
+response matches it.
+
+## Order request validation
 
 ### What is Pydantic?
 
@@ -214,17 +371,13 @@ can be inspected and called directly from the browser, without extra tools.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and adjust the values for your environment. The
-`.env` file is ignored by Git and must never contain committed secrets.
+Environment-based settings are not implemented yet and are planned for a later
+milestone (M4). The application currently uses the values written directly in
+`main.py`.
 
-| Variable | Description |
-|----------|-------------|
-| `APP_NAME` | Display name of the application |
-| `APP_VERSION` | Application version |
-| `DEBUG` | Enables or disables debug mode |
-| `HOST` | Host address for the server |
-| `PORT` | Port for the server |
-| `LOG_LEVEL` | Logging verbosity |
+The `.env.example` file only lists the intended placeholder variables and
+contains no secrets. It is not read by the application yet; when configuration
+support is added, it can be copied to `.env` (which is ignored by Git).
 
 ## Development tooling
 
