@@ -24,11 +24,13 @@ A single API allows the store to:
 
 The service provides a health endpoint, order endpoints for creating,
 retrieving, listing and cancelling orders, and a tracking endpoint that queries
-all courier partners concurrently. Order request bodies are validated with
-Pydantic models and orders are stored in memory. Configuration is loaded from
-environment variables, every `/v1` route requires an API key, and all failures
-use one JSON error format with a request ID. The OpenAPI schema and Swagger UI
-are generated automatically by FastAPI.
+all courier partners concurrently. A separate fake courier server simulates the
+three partners for local development, together with demo routes that compare
+blocking, threaded and async outbound calls. Order request bodies are validated
+with Pydantic models and orders are stored in memory. Configuration is loaded
+from environment variables, every `/v1` route requires an API key, and all
+failures use one JSON error format with a request ID. The OpenAPI schema and
+Swagger UI are generated automatically by FastAPI.
 
 ## Technology stack
 
@@ -40,6 +42,7 @@ are generated automatically by FastAPI.
 | pydantic-settings | Loading configuration from environment variables |
 | Uvicorn | ASGI server used to run the application |
 | HTTPX | HTTP client for service-to-service calls |
+| requests | Blocking HTTP client, used only in the demo routes |
 
 ## Project structure
 
@@ -52,6 +55,9 @@ order-tracking-api-hemang/
 │       ├── couriers.py      # Async courier tracking gateway
 │       ├── deps.py          # Shared dependencies (repository, API key, HTTP client)
 │       ├── errors.py        # Domain exceptions and error handlers
+│       ├── fake_couriers/
+│       │   ├── __init__.py
+│       │   └── app.py       # Fake courier server used for demos
 │       ├── main.py          # FastAPI app factory, health check and order routes
 │       ├── middleware.py    # Request ID middleware
 │       ├── models.py        # Pydantic request and response models
@@ -109,6 +115,18 @@ uvicorn tracking_api.main:app --reload
 
 The `--reload` flag restarts the server automatically when source files change.
 The API is available at `http://localhost:8000`.
+
+### 5. Start the fake courier server (second terminal)
+
+The tracking endpoint calls three local courier services. Start the fake
+courier server in a separate terminal and leave it running:
+
+```cmd
+uvicorn tracking_api.fake_couriers.app:app --port 9000
+```
+
+It listens on `http://localhost:9000`, which is the address used by
+`couriers.py`. See [Fake courier server](#fake-courier-server) for its settings.
 
 ## API endpoints
 
@@ -289,7 +307,8 @@ Example response (`200 OK`):
 - `404` when the order does not exist.
 - `502` with error code `COURIER_UNAVAILABLE` when no courier could be reached.
 
-The courier services are expected at `http://127.0.0.1:9000`.
+The courier services are expected at `http://127.0.0.1:9000`; how to start them
+is described in the [fake courier server](#fake-courier-server) section.
 
 ### HTTP status codes
 
@@ -336,6 +355,86 @@ DashLine `0.7 s` and BluePost `0.5 s`:
 On this machine, one measured concurrent request took about `0.75 s`, which is
 close to the expected value. The sequential value above is calculated from the
 simulated delays, not measured.
+
+## Fake courier server
+
+`tracking_api/fake_couriers/app.py` is a separate FastAPI application that
+simulates the three courier partners. It is intentionally isolated from the
+production routes:
+
+- `GET /health` confirms that the fake server is running.
+- `GET /{courier}/track/{order_id}` returns a tracking payload after an
+  artificial delay. Unknown courier names return `404`.
+
+Delays and failures are controlled with environment variables:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `FAKE_COURIER_DELAY_SECONDS` | _(unset)_ | Global delay for every courier; overrides the per-courier values when set |
+| `FAKE_COURIER_SWIFTKART_DELAY_SECONDS` | `0.6` | Delay for SwiftKart |
+| `FAKE_COURIER_DASHLINE_DELAY_SECONDS` | `0.7` | Delay for DashLine |
+| `FAKE_COURIER_BLUEPOST_DELAY_SECONDS` | `0.5` | Delay for BluePost |
+| `FAKE_COURIER_FAILURE_RATE` | `0.0` | Probability from `0.0` to `1.0` that a request returns `503` |
+
+For example, start it with a short global delay or with failures switched on:
+
+```cmd
+set FAKE_COURIER_DELAY_SECONDS=0.1
+uvicorn tracking_api.fake_couriers.app:app --port 9000
+```
+
+```cmd
+set FAKE_COURIER_FAILURE_RATE=0.5
+uvicorn tracking_api.fake_couriers.app:app --port 9000
+```
+
+A failure rate of `1.0` makes every courier return `503`, which is useful for
+checking the `COURIER_UNAVAILABLE` response of the tracking endpoint.
+
+### Async comparison demos
+
+The demo routes exist only to compare blocking and non-blocking outbound calls.
+They are separate from the production tracking endpoint and call the fake
+courier server directly:
+
+| Route | What it demonstrates |
+|-------|----------------------|
+| `GET /demo/blocking/{order_id}` | Calls `requests.get` inside an `async def`, which blocks the event loop |
+| `GET /demo/to-thread/{order_id}` | Runs the same blocking calls with `asyncio.to_thread` and `asyncio.gather` |
+| `GET /demo/async/{order_id}` | Uses the shared `httpx.AsyncClient`, the same approach as the production endpoint |
+
+```cmd
+curl -s http://localhost:8000/demo/async/ORD-1001
+```
+
+With the default delays, one request is expected to take:
+
+- **Blocking:** about `1.8 s`, because the delays are added together
+  (`0.6 + 0.7 + 0.5`).
+- **Threaded or async:** about `0.7 s`, limited by the slowest courier.
+
+These single-request numbers were confirmed by measurement.
+
+### Load behaviour
+
+The blocking demo blocks the whole server process, not only its own request. To
+show the effect, send 20 tracking requests at the same time and measure
+`/health` while they are still running. The following values were observed on
+this machine with the default delays:
+
+| Mode | `/health` latency during 20 concurrent tracking calls |
+|------|------------------------------------------------------:|
+| Blocking | about `37 s` (the event loop was blocked) |
+| `asyncio.to_thread` | p95 `~87 ms` |
+| Async (`httpx`) | p95 `~247 ms` |
+
+The blocking figure follows directly from the synchronous `requests` call: while
+it runs, no other request can be handled. The threaded and async modes stay in
+the milliseconds-to-small-hundreds-of-milliseconds range, so the server keeps
+responding. Exact timings depend on the machine and are not guaranteed.
+
+> The blocking demo uses `requests` only to illustrate the problem. Production
+> code uses `httpx.AsyncClient`; no `/v1` route uses `requests`.
 
 ## Error responses
 
@@ -607,6 +706,10 @@ The `.env` file is ignored by Git and must never contain real secrets.
 `API_KEYS` is split on commas, so `API_KEYS=key-123,key-456` accepts both keys.
 Empty or invalid values stop the application at startup with a clear validation
 error instead of running with unsafe configuration.
+
+The fake courier server reads its own `FAKE_COURIER_*` variables; they are
+described in the [fake courier server](#fake-courier-server) section and are
+ignored by the main application.
 
 ### API key authentication
 
