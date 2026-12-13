@@ -54,3 +54,11 @@ class OrderCreate(BaseModel):
                 raise ValueError("cod_amount must not be supplied for PREPAID orders")
 
         return self
+
+
+class OrderResponse(BaseModel):
+    """Public view of an order returned by the API."""
+
+    order_id: str
+    status: Literal["CREATED", "CANCELLED"]
+    total: Decimal
