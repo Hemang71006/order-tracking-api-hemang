@@ -1,12 +1,19 @@
 """Domain exceptions and the shared JSON error contract for the API."""
 
 import logging
+import time
 from typing import Any
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from tracking_api.request_context import (
+    get_request_id,
+    reset_request_id,
+    set_request_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,12 +62,21 @@ HTTP_ERROR_CODES = {
     409: "INVALID_ORDER_STATE",
     422: "VALIDATION_ERROR",
     429: "TOO_MANY_REQUESTS",
+    503: "SERVICE_UNAVAILABLE",
 }
 
 
 def _get_request_id(request: Request) -> str:
-    """Return the request ID stored by RequestIDMiddleware."""
-    return getattr(request.state, "request_id", "req-unknown")
+    """Return the request ID from the request state or logging context."""
+    return getattr(request.state, "request_id", get_request_id())
+
+
+def _get_process_time_ms(request: Request) -> str:
+    """Return the elapsed request time that middleware stored on the request."""
+    started_at = getattr(request.state, "started_at", None)
+    if started_at is None:
+        return "0.00"
+    return f"{(time.perf_counter() - started_at) * 1000:.2f}"
 
 
 def error_response(
@@ -78,7 +94,10 @@ def error_response(
         error["details"] = details
     error["request_id"] = request_id
 
-    response_headers = {"X-Request-ID": request_id}
+    response_headers = {
+        "X-Request-ID": request_id,
+        "X-Process-Time-ms": _get_process_time_ms(request),
+    }
     if headers:
         response_headers.update(headers)
 
@@ -176,7 +195,14 @@ async def unexpected_exception_handler(
     request: Request, exc: Exception
 ) -> JSONResponse:
     """Log unexpected errors and return a generic response without details."""
-    logger.exception("Unhandled error while processing %s", request.url.path)
+    # The outer server error handler runs after the middleware context reset,
+    # so restore the request ID around this log line.
+    token = set_request_id(_get_request_id(request))
+    try:
+        logger.exception("Unhandled error while processing %s", request.url.path)
+    finally:
+        reset_request_id(token)
+
     return error_response(
         request,
         status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -6,7 +6,16 @@ from typing import Any, AsyncIterator, Literal
 
 import httpx
 import requests
-from fastapi import APIRouter, Depends, FastAPI, Query, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 
 from tracking_api.config import Settings, get_settings
 from tracking_api.couriers import (
@@ -26,6 +35,7 @@ from tracking_api.errors import (
     OrderNotFound,
     register_exception_handlers,
 )
+from tracking_api.logging_config import configure_logging
 from tracking_api.middleware import RequestIDMiddleware
 from tracking_api.models import OrderCreate, OrderResponse, TrackingResponse
 from tracking_api.repository import OrderRepository
@@ -192,6 +202,8 @@ def create_app() -> FastAPI:
     The repository lives on the application instance so it can be injected
     into routes through deps.py instead of being a global variable.
     """
+    # Configure request-aware logging before the first request is handled.
+    configure_logging()
     settings = get_settings()
 
     application = FastAPI(
@@ -213,6 +225,19 @@ def create_app() -> FastAPI:
     def health_check() -> dict[str, str]:
         """Return the service status and current API version."""
         return {"status": "ok", "version": "0.1.0"}
+
+    # Readiness check: public, confirms essential resources were initialized.
+    @application.get("/ready", status_code=200)
+    def readiness_check(request: Request) -> dict[str, str]:
+        """Return ready only when settings and the shared HTTP client exist."""
+        settings = getattr(request.app.state, "settings", None)
+        http_client = getattr(request.app.state, "http_client", None)
+        if settings is None or http_client is None or http_client.is_closed:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Application is not ready",
+            )
+        return {"status": "ready"}
 
     # All order routes live under the /v1 prefix and require an API key.
     application.include_router(router)

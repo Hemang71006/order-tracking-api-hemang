@@ -22,16 +22,18 @@ A single API allows the store to:
 
 ## Current scope
 
-The service provides a health endpoint, order endpoints for creating,
-retrieving, listing and cancelling orders, and a tracking endpoint that queries
-all courier partners concurrently. It also accepts signed courier webhooks and
-updates shipment status in the background. A separate fake courier server
-simulates the three partners for local development, together with demo routes
-that compare blocking, threaded and async outbound calls. Order request bodies
-are validated with Pydantic models and orders are stored in memory.
-Configuration is loaded from environment variables, every `/v1` route requires
-an API key, and all failures use one JSON error format with a request ID. The
-OpenAPI schema and Swagger UI are generated automatically by FastAPI.
+The service provides a health endpoint, a readiness endpoint, order endpoints for
+creating, retrieving, listing and cancelling orders, and a tracking endpoint that
+queries all courier partners concurrently. It also accepts signed courier
+webhooks and updates shipment status in the background. Every response includes a
+request ID and processing time, and application logs carry the current request
+ID. A separate fake courier server simulates the three partners for local
+development, together with demo routes that compare blocking, threaded and async
+outbound calls. Order request bodies are validated with Pydantic models and
+orders are stored in memory. Configuration is loaded from environment variables,
+every `/v1` route requires an API key, and all failures use one JSON error format
+with a request ID. The OpenAPI schema and Swagger UI are generated automatically
+by FastAPI, and a Dockerfile is provided for container deployment.
 
 ## Technology stack
 
@@ -44,6 +46,7 @@ OpenAPI schema and Swagger UI are generated automatically by FastAPI.
 | Uvicorn | ASGI server used to run the application |
 | HTTPX | HTTP client for service-to-service calls |
 | requests | Blocking HTTP client, used only in the demo routes |
+| Docker | Container image for running the API |
 
 ## Project structure
 
@@ -59,13 +62,17 @@ order-tracking-api-hemang/
 │       ├── fake_couriers/
 │       │   ├── __init__.py
 │       │   └── app.py       # Fake courier server used for demos
-│       ├── main.py          # FastAPI app factory, health check and order routes
-│       ├── middleware.py    # Request ID middleware
+│       ├── logging_config.py # Request-ID-aware logging configuration
+│       ├── main.py          # FastAPI app factory, health/readiness and routes
+│       ├── middleware.py    # Request ID, timing and access logging
 │       ├── models.py        # Pydantic request and response models
 │       ├── repository.py    # In-memory order storage
+│       ├── request_context.py # Context variable for the current request ID
 │       └── webhooks.py      # Signed courier webhooks and background updates
+├── .dockerignore            # Files excluded from the Docker build context
 ├── .env.example             # Example environment configuration
 ├── .gitignore
+├── Dockerfile               # Non-root container image for the API
 ├── pyproject.toml           # Project metadata and tool configuration
 ├── README.md
 └── requirements-dev.txt     # Development tools
@@ -133,8 +140,8 @@ It listens on `http://localhost:9000`, which is the address used by
 ## API endpoints
 
 All `/v1` endpoints, including the courier webhook, require a valid API key in
-the `X-API-Key` request header. The `/health` endpoint is public and does not
-need a key.
+the `X-API-Key` request header. The `/health` and `/ready` endpoints are public
+and do not need a key.
 
 ```cmd
 curl -i -H "X-API-Key: key-123" http://localhost:8000/v1/orders
@@ -158,6 +165,26 @@ Response (`200 OK`):
   "version": "0.1.0"
 }
 ```
+
+### `GET /ready`
+
+Confirms that the application has initialized the settings and the shared HTTP
+client. It does not call any courier service.
+
+```cmd
+curl -i http://localhost:8000/ready
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "status": "ready"
+}
+```
+
+If an essential resource is missing or the HTTP client is already closed, the
+endpoint returns `503 Service Unavailable` using the shared error format.
 
 ### `POST /v1/orders`
 
@@ -336,6 +363,7 @@ The full signature, payload and background-processing details are in
 | Method and path | Success | Errors |
 |-----------------|---------|--------|
 | `GET /health` | `200` | - |
+| `GET /ready` | `200` | `503` |
 | `POST /v1/orders` | `201` + `Location` | `401`, `422` |
 | `GET /v1/orders/{order_id}` | `200` | `401`, `404` |
 | `GET /v1/orders/{order_id}/tracking` | `200` + `X-Partial-Result` | `401`, `404`, `502` |
@@ -595,7 +623,7 @@ tries to send a second HTTP response.
 ### Duplicate event handling
 
 Accepted event IDs are stored in an in-memory `ProcessedEventStore`. The ID is
-reserved under an `asyncio.Lock` before the background task is scheduled, so two
+reserved under a `threading.Lock` before the background task is scheduled, so two
 requests with the same `event_id` cannot both schedule work, even when they
 arrive at almost the same time. A duplicate still receives `202 Accepted`, with
 `"duplicate": true` in the body.
@@ -655,6 +683,56 @@ that order; an unknown AWB is accepted with `202` but only a warning is logged.
 - `occurred_at` is validated as a timestamp but is not checked for freshness;
   duplicate protection is based on `event_id`.
 
+## Request tracing and logging
+
+### Request IDs and processing time
+
+Every response, including successful and error responses, contains:
+
+- `X-Request-ID` – the ID used to trace the request.
+- `X-Process-Time-ms` – the elapsed processing time in milliseconds.
+
+The middleware in `middleware.py` keeps an incoming `X-Request-ID` header only
+when it contains 1 to 128 safe characters: letters, digits, dot, underscore,
+colon or hyphen. Missing or invalid values are replaced with a generated ID such
+as `req-7f3a91`.
+
+The request ID is stored in a `contextvars.ContextVar` for the lifetime of the
+request and reset afterwards. That makes the same ID available to middleware,
+route handlers, courier calls, webhook processing, logging and error handlers
+without passing it through every function. Logs written outside a request use
+the fallback ID `-`.
+
+Processing time is measured with `time.perf_counter()`, a monotonic timer, so
+clock changes do not affect the value.
+
+```http
+HTTP/1.1 200 OK
+X-Request-ID: req-7f3a91
+X-Process-Time-ms: 4.12
+```
+
+Error bodies use the same ID in the `error.request_id` field, so the body and
+the `X-Request-ID` header always match.
+
+### Application logging
+
+`logging_config.py` installs one request-aware log handler. A logging filter
+reads the current request ID from the context variable and adds it to every
+application log record:
+
+```text
+2026-11-22 10:15:02 INFO req-7f3a91 GET /v1/orders/ORD-1001 200 4ms
+```
+
+The same format covers order requests, courier calls, webhook background work and
+error handling. The handler is added only once, even when `create_app()` is
+called more than once. API keys, webhook secrets and signature values are never
+logged.
+
+The container command adds `--no-access-log` to Uvicorn, so each request is
+logged once by the middleware instead of twice.
+
 ## Error responses
 
 Every failure uses the same JSON structure. The `details` list is included only
@@ -683,15 +761,7 @@ when it helps explain the problem (for example, validation errors).
 | `422` | `VALIDATION_ERROR` | The request body or query parameters are invalid |
 | `500` | `INTERNAL` | An unexpected server error occurred |
 | `502` | `COURIER_UNAVAILABLE` | No courier could provide tracking information |
-
-### Request IDs
-
-Every response, including successful ones, contains an `X-Request-ID` header.
-The middleware in `middleware.py` keeps an incoming `X-Request-ID` header only
-when it contains 1 to 128 safe characters: letters, digits, dot, underscore,
-colon or hyphen. Missing or invalid values are replaced with a generated ID such
-as `req-7f3a91`. The same ID appears in the response header and in the error
-JSON, which makes it easy to correlate a client error with server logs.
+| `503` | `SERVICE_UNAVAILABLE` | An essential resource is not ready |
 
 ### Examples
 
@@ -940,7 +1010,7 @@ ignored by the main application.
 
 Every `/v1` endpoint requires the `X-API-Key` header. The key is checked by a
 reusable FastAPI dependency, so individual route functions never repeat the
-authentication code. `/health` is intentionally public.
+authentication code. `/health` and `/ready` are intentionally public.
 
 Successful request:
 
@@ -969,6 +1039,62 @@ HTTP/1.1 401 Unauthorized
 ```
 
 Error responses never include the configured keys.
+
+## Docker
+
+The root `Dockerfile` builds a Python 3.12 slim image, installs the application,
+creates a dedicated `app` user and runs Uvicorn as that non-root user on port
+`8000`. The production command does not use `--reload`.
+
+### Build the image
+
+Run from the project root:
+
+```cmd
+docker build -t order-tracking-api:1.0.0 .
+```
+
+### Run the container
+
+Pass configuration at runtime. Secrets are never baked into the image.
+
+```cmd
+docker run --rm -p 8000:8000 -e API_KEYS=key-123 -e WEBHOOK_SECRET=local-test-secret order-tracking-api:1.0.0
+```
+
+To load the variables from a local file instead:
+
+```cmd
+docker run --rm -p 8000:8000 --env-file .env order-tracking-api:1.0.0
+```
+
+Then check the public endpoints:
+
+```cmd
+curl -i http://localhost:8000/health
+curl -i http://localhost:8000/ready
+```
+
+Both should return `200`. Protected `/v1` routes still require `X-API-Key`.
+
+### Non-root user
+
+The image creates an `app` user and switches to it with `USER app`. Confirm it
+with:
+
+```cmd
+docker run --rm --entrypoint id order-tracking-api:1.0.0
+```
+
+The output should show the unprivileged `app` user rather than `root`.
+
+The `.dockerignore` file keeps `.git`, `.venv`, `.env`, caches and other local
+files out of the build context. Configuration remains environment-based through
+`API_KEYS`, `WEBHOOK_SECRET` and `COURIER_TIMEOUT_SECONDS`.
+
+The tracking endpoint calls the fake courier server at `127.0.0.1:9000`. Inside a
+container that address refers to the container itself, so courier tracking needs
+a reachable companion server; the image does not start the fake courier server.
 
 ## Development tooling
 
