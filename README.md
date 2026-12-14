@@ -1,229 +1,179 @@
 # Unified Order Tracking API
 
-A REST API built with **FastAPI** that lets an online store track its orders
-with multiple courier partners from a single service.
+A REST API built with **FastAPI** that lets an online store manage orders and
+track shipments with multiple courier partners from a single service.
 
-## Overview
+## Overview and business context
 
-Online stores often work with more than one courier company. Every courier has
-its own tracking page and its own way of reporting updates, which makes it hard
-for store staff to follow every parcel in one place. The Unified Order Tracking
-API provides one consistent interface for order and delivery information.
-
-## Business context
-
-An e-commerce store ships hundreds of orders per day using several courier
-partners. Checking each courier's website separately is slow and error-prone.
-A single API allows the store to:
-
-- keep order and tracking details in one place,
-- follow the delivery status of every order consistently,
-- give customer support staff a reliable source of tracking information.
+Online stores often work with several courier companies, each with its own
+tracking page and update format. Staff must open each site separately to follow
+a parcel, which is slow and error-prone. This API keeps order and tracking
+information in one place, reports delivery status consistently, and gives
+customer support a reliable source of tracking data.
 
 ## Current scope
 
-The service provides a health endpoint, order endpoints for creating,
-retrieving, listing and cancelling orders, and a tracking endpoint that queries
-all courier partners concurrently. It also accepts signed courier webhooks and
-updates shipment status in the background. A separate fake courier server
-simulates the three partners for local development, together with demo routes
-that compare blocking, threaded and async outbound calls. Order request bodies
-are validated with Pydantic models and orders are stored in memory.
-Configuration is loaded from environment variables, every `/v1` route requires
-an API key, and all failures use one JSON error format with a request ID. The
-OpenAPI schema and Swagger UI are generated automatically by FastAPI.
+- Public health and readiness checks plus API-key-protected order routes.
+- Concurrent tracking, signed webhooks and background status updates.
+- Request IDs, processing-time headers and request-aware logging.
+- A fake courier server, comparison demos, in-memory storage and Docker.
+
+Orders are stored in memory. Every `/v1` route requires an API key, and all
+failures use one JSON error format with a request ID. FastAPI generates the
+OpenAPI schema and Swagger UI automatically.
 
 ## Technology stack
 
 | Technology | Purpose |
 |------------|---------|
-| Python | Programming language (3.10 or newer) |
-| FastAPI | Web framework for building the API |
-| Pydantic | Data validation and settings management |
-| pydantic-settings | Loading configuration from environment variables |
-| Uvicorn | ASGI server used to run the application |
-| HTTPX | HTTP client for service-to-service calls |
-| requests | Blocking HTTP client, used only in the demo routes |
+| Python, FastAPI, Uvicorn | Language, web framework and ASGI server |
+| Pydantic, pydantic-settings | Validation and environment-based settings |
+| HTTPX, requests | Async courier calls; `requests` only in demos |
+| Docker | Container image for running the API |
 
 ## Project structure
 
 ```text
 order-tracking-api-hemang/
-├── src/
-│   └── tracking_api/
-│       ├── __init__.py
-│       ├── config.py        # Settings loaded from environment variables
-│       ├── couriers.py      # Async courier tracking gateway
-│       ├── deps.py          # Shared dependencies (repository, API key, HTTP client)
-│       ├── errors.py        # Domain exceptions and error handlers
-│       ├── fake_couriers/
-│       │   ├── __init__.py
-│       │   └── app.py       # Fake courier server used for demos
-│       ├── main.py          # FastAPI app factory, health check and order routes
-│       ├── middleware.py    # Request ID middleware
-│       ├── models.py        # Pydantic request and response models
-│       ├── repository.py    # In-memory order storage
-│       └── webhooks.py      # Signed courier webhooks and background updates
-├── .env.example             # Example environment configuration
-├── .gitignore
-├── pyproject.toml           # Project metadata and tool configuration
-├── README.md
-└── requirements-dev.txt     # Development tools
+├── src/tracking_api/
+│   ├── main.py, config.py, deps.py    # App factory, settings, dependencies
+│   ├── models.py, repository.py       # Models and in-memory storage
+│   ├── couriers.py                    # Async courier gateway
+│   ├── webhooks.py                    # Signed webhooks and background updates
+│   ├── errors.py, middleware.py       # Error contract, request ID and timing
+│   ├── request_context.py             # ContextVar holding the request ID
+│   ├── logging_config.py              # Request-ID-aware logging
+│   └── fake_couriers/app.py           # Fake courier server
+├── .dockerignore, Dockerfile          # Container build
+├── .env.example, .gitignore
+├── pyproject.toml, requirements-dev.txt
+└── README.md
 ```
 
-The virtual environment folder (`.venv/`) is created locally during setup and
-is excluded from version control.
+The local `.venv/` folder is created during setup and is excluded from Git.
 
-## Getting started
+## Getting started (Windows)
 
-### Prerequisites
+Prerequisites: Python 3.10 or newer and a command prompt opened in the project
+folder.
 
-- Python 3.10 or newer
-- A command prompt opened in the project folder
+1. Create and activate a virtual environment, then install the project in
+   editable mode and the development tools:
 
-### 1. Create and activate a virtual environment (Windows)
+   ```cmd
+   py -m venv .venv
+   .venv\Scripts\activate
+   python -m pip install -e .
+   python -m pip install -r requirements-dev.txt
+   ```
 
-```cmd
-py -m venv .venv
-.venv\Scripts\activate
-```
+2. Create the local environment file. It is ignored by Git and must never
+   contain real secrets.
 
-### 2. Install dependencies
+   ```cmd
+   copy .env.example .env
+   ```
 
-Install the project in editable mode so the `tracking_api` package can be
-imported from the project root, then install the development tools:
+3. Start the API at `http://localhost:8000`. `--reload` restarts it when source
+   files change.
 
-```cmd
-python -m pip install -e .
-python -m pip install -r requirements-dev.txt
-```
+   ```cmd
+   uvicorn tracking_api.main:app --reload
+   ```
 
-### 3. Create a local environment file
+4. Start the fake courier server in a second terminal and leave it running while
+   using the tracking and demo endpoints. It listens on
+   `http://localhost:9000`.
 
-Copy the example configuration and adjust the values if needed:
+   ```cmd
+   uvicorn tracking_api.fake_couriers.app:app --port 9000
+   ```
 
-```cmd
-copy .env.example .env
-```
+## Configuration
 
-The `.env` file is ignored by Git. See [Configuration and API keys](#configuration-and-api-keys)
-for the available variables.
+Settings are read from environment variables and an optional `.env` file.
 
-### 4. Start the development server
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `API_KEYS` | `key-123` | Comma-separated list of accepted API keys |
+| `COURIER_TIMEOUT_SECONDS` | `2.0` | Timeout for each courier request (must be greater than 0) |
+| `WEBHOOK_SECRET` | `development-secret-change-me` | HMAC-SHA256 secret for webhooks (must not be empty) |
 
-```cmd
-uvicorn tracking_api.main:app --reload
-```
+`API_KEYS=key-123,key-456` accepts both keys. Empty or invalid values stop the
+application at startup instead of running with unsafe configuration. The
+default `WEBHOOK_SECRET` is for local development only; use a private value in
+any shared environment. It is never returned or logged, including in errors.
 
-The `--reload` flag restarts the server automatically when source files change.
-The API is available at `http://localhost:8000`.
-
-### 5. Start the fake courier server (second terminal)
-
-The tracking endpoint calls three local courier services. Start the fake
-courier server in a separate terminal and leave it running:
-
-```cmd
-uvicorn tracking_api.fake_couriers.app:app --port 9000
-```
-
-It listens on `http://localhost:9000`, which is the address used by
-`couriers.py`. See [Fake courier server](#fake-courier-server) for its settings.
+The fake courier server reads its own `FAKE_COURIER_*` variables, described in
+[Fake courier server](#fake-courier-server); the main application ignores them.
 
 ## API endpoints
 
 All `/v1` endpoints, including the courier webhook, require a valid API key in
-the `X-API-Key` request header. The `/health` endpoint is public and does not
-need a key.
+the `X-API-Key` header. `GET /health` and `GET /ready` are public. A missing or
+incorrect key returns `401 Unauthorized`.
 
-```cmd
-curl -i -H "X-API-Key: key-123" http://localhost:8000/v1/orders
-```
+| Method and path | Success | Errors |
+|-----------------|---------|--------|
+| `GET /health` | `200` | - |
+| `GET /ready` | `200` | `503` |
+| `POST /v1/orders` | `201` + `Location` | `401`, `422` |
+| `GET /v1/orders/{order_id}` | `200` | `401`, `404` |
+| `GET /v1/orders` | `200` + `X-Total-Count` | `401`, `422` |
+| `DELETE /v1/orders/{order_id}` | `204` | `401`, `404`, `409` |
+| `GET /v1/orders/{order_id}/tracking` | `200` + `X-Partial-Result` | `401`, `404`, `502` |
+| `POST /v1/webhooks/courier` | `202` | `401`, `422` |
 
-Requests with a missing or incorrect key receive `401 Unauthorized`.
+### Public endpoints
 
-### `GET /health`
-
-Confirms that the service is running and returns its version.
+`GET /health` returns `200` with `{"status": "ok", "version": "0.1.0"}`.
+`GET /ready` returns `200` with `{"status": "ready"}` after confirming that
+settings and the shared HTTP client were initialized; it does not call any
+courier service. Both endpoints are public.
 
 ```cmd
 curl -i http://localhost:8000/health
+curl -i http://localhost:8000/ready
 ```
 
-Response (`200 OK`):
+If an essential resource is missing or the HTTP client is closed, `/ready`
+returns `503 Service Unavailable` using the shared error format.
 
-```json
-{
-  "status": "ok",
-  "version": "0.1.0"
-}
-```
+### Create an order
 
-### `POST /v1/orders`
-
-Creates a new order after validating the request body.
-
-Example request body (`order.json`):
+Save this example as `order.json`:
 
 ```json
 {
   "customer_name": "Asha",
   "phone": "9876543210",
-  "address": {
-    "line1": "12 Anna Salai",
-    "city": "Chennai",
-    "pincode": "600002"
-  },
-  "items": [
-    {
-      "sku": "SKU-1",
-      "qty": 2,
-      "unit_price": "249.50"
-    }
-  ],
+  "address": {"line1": "12 Anna Salai", "city": "Chennai", "pincode": "600002"},
+  "items": [{"sku": "SKU-1", "qty": 2, "unit_price": "249.50"}],
   "payment_mode": "COD",
   "cod_amount": "499.00"
 }
 ```
 
-Send it with:
-
 ```cmd
 curl -i -X POST http://localhost:8000/v1/orders -H "Content-Type: application/json" -H "X-API-Key: key-123" -d @order.json
 ```
 
-Successful response (`201 Created`):
-
-```http
-HTTP/1.1 201 Created
-Location: /v1/orders/ORD-1001
-```
+The response is `201 Created` with a `Location` header such as
+`/v1/orders/ORD-1001` and the public order fields:
 
 ```json
-{
-  "order_id": "ORD-1001",
-  "status": "CREATED",
-  "total": "499.00"
-}
+{"order_id": "ORD-1001", "status": "CREATED", "total": "499.00"}
 ```
 
-The `Location` header contains the URL of the new order, so the client can
-fetch it directly with the next endpoint.
+### Read and cancel orders
 
-### `GET /v1/orders/{order_id}`
-
-Returns one order by its ID.
+Fetch one order by ID (`200` when it exists, `404` otherwise):
 
 ```cmd
 curl -i -H "X-API-Key: key-123" http://localhost:8000/v1/orders/ORD-1001
 ```
 
-- `200 OK` when the order exists.
-- `404 Not Found` when no order has that ID.
-
-### `GET /v1/orders`
-
-Returns a page of orders. Optional query parameters:
+List a page of orders with optional filters:
 
 | Parameter | Default | Rules |
 |-----------|---------|-------|
@@ -235,297 +185,227 @@ Returns a page of orders. Optional query parameters:
 curl -i -H "X-API-Key: key-123" "http://localhost:8000/v1/orders?status=CREATED&limit=10&offset=0"
 ```
 
-Example response (`200 OK`):
-
-```http
-HTTP/1.1 200 OK
-X-Total-Count: 1
-```
-
 ```json
-[
-  {
-    "order_id": "ORD-1001",
-    "status": "CREATED",
-    "total": "499.00"
-  }
-]
+[{"order_id": "ORD-1001", "status": "CREATED", "total": "499.00"}]
 ```
 
-`X-Total-Count` is the total number of orders that match the filter **before**
-pagination is applied, so the client can calculate how many pages exist.
+`X-Total-Count` is the number of matching orders **before** pagination, so the
+client can calculate page counts. Invalid values such as `limit=0` return `422`.
 
-Invalid pagination values (for example `limit=0`) return `422 Unprocessable
-Entity`.
-
-### `DELETE /v1/orders/{order_id}`
-
-Cancels an order.
+Cancel an order:
 
 ```cmd
 curl -i -X DELETE -H "X-API-Key: key-123" http://localhost:8000/v1/orders/ORD-1001
 ```
 
-- `204 No Content` on success, with an empty response body.
-- `404 Not Found` when the order does not exist.
-- `409 Conflict` when the order already has a shipment in transit.
+`204 No Content` on success (empty body), `404` when the order does not exist,
+and `409 Conflict` when the shipment is already in transit.
 
-### `GET /v1/orders/{order_id}/tracking`
+### Tracking
 
-Fetches tracking information from all courier partners at the same time.
+Fetches tracking information from all couriers at the same time:
 
 ```cmd
 curl -i -H "X-API-Key: key-123" http://localhost:8000/v1/orders/ORD-1001/tracking
 ```
 
-Example response (`200 OK`):
-
 ```json
 {
   "order_id": "ORD-1001",
   "results": [
-    {
-      "courier": "swiftkart",
-      "status": "IN_TRANSIT",
-      "last_update": "2026-11-22T09:30:00Z"
-    },
-    {
-      "courier": "dashline",
-      "status": "OUT_FOR_DELIVERY",
-      "last_update": "2026-11-22T09:30:00Z"
-    }
+    {"courier": "swiftkart", "status": "IN_TRANSIT", "last_update": "2026-11-22T09:30:00Z"},
+    {"courier": "dashline", "status": "OUT_FOR_DELIVERY", "last_update": "2026-11-22T09:30:00Z"}
   ],
-  "errors": [
-    {
-      "courier": "bluepost",
-      "reason": "timeout after 2.0s"
-    }
-  ],
+  "errors": [{"courier": "bluepost", "reason": "timeout after 2.0s"}],
   "partial": true
 }
 ```
 
-- `X-Partial-Result: true` when at least one courier failed.
-- `X-Partial-Result: false` when every courier responded successfully.
+- `X-Partial-Result: true` when at least one courier failed, `false` when all
+  responded.
 - `404` when the order does not exist.
-- `502` with error code `COURIER_UNAVAILABLE` when no courier could be reached.
+- `502` with code `COURIER_UNAVAILABLE` when no courier could be reached.
 
-The courier services are expected at `http://127.0.0.1:9000`; how to start them
-is described in the [fake courier server](#fake-courier-server) section.
+Requires the [fake courier server](#fake-courier-server) at `127.0.0.1:9000`.
 
-### `POST /v1/webhooks/courier`
+## Orders, storage and validation
 
-Accepts a signed courier status event and schedules the order update in the
-background.
+### In-memory repository
 
-```cmd
-curl -i -X POST http://localhost:8000/v1/webhooks/courier -H "Content-Type: application/json" -H "X-API-Key: key-123" -H "X-Signature: sha256=<hex_digest>" --data-binary @event.json
-```
+Orders live in a Python dictionary in `repository.py`, separate from the routes.
+Storage is temporary: a restart starts with an empty dictionary and the first
+generated ID is `ORD-1001`. No database, Redis or persistent storage is used.
 
-- `202 Accepted` with `{"accepted": true}` for a new event.
-- `202 Accepted` with `{"accepted": true, "duplicate": true}` for an event that
-  was already accepted.
-- `401` when the `X-API-Key` or `X-Signature` header is missing or invalid.
-- `422` when the JSON body does not match the webhook model.
+Order creation:
 
-The full signature, payload and background-processing details are in
-[Signed courier webhooks](#signed-courier-webhooks-m8).
+1. FastAPI validates the body with `OrderCreate`.
+2. The repository calculates the total from the items using `Decimal`.
+3. A sequential ID such as `ORD-1001` is assigned and the order is stored as
+   `CREATED`.
+4. The API returns `201 Created`, the public fields and a `Location` header.
 
-### HTTP status codes
+New orders start as `CREATED`; cancelling changes the status to `CANCELLED`.
+The repository also keeps an internal shipment-in-transit flag. When it is set,
+cancellation is refused with `409 Conflict`.
 
-| Method and path | Success | Errors |
-|-----------------|---------|--------|
-| `GET /health` | `200` | - |
-| `POST /v1/orders` | `201` + `Location` | `401`, `422` |
-| `GET /v1/orders/{order_id}` | `200` | `401`, `404` |
-| `GET /v1/orders/{order_id}/tracking` | `200` + `X-Partial-Result` | `401`, `404`, `502` |
-| `POST /v1/webhooks/courier` | `202` | `401`, `422` |
-| `GET /v1/orders` | `200` + `X-Total-Count` | `401`, `422` |
-| `DELETE /v1/orders/{order_id}` | `204` | `401`, `404`, `409` |
+Endpoints use `response_model=OrderResponse`, which exposes only `order_id`,
+`status` and `total`. Customer details, address, items, payment mode and the
+shipment flag stay internal. Response models also document the shape in Swagger
+UI and guarantee that responses match it.
 
-All `/v1` routes return `401 Unauthorized` when the `X-API-Key` header is
-missing or does not match a configured key.
+### Pydantic validation
+
+Pydantic checks incoming data against model rules before route logic runs.
+
+| Model | Purpose | Main rules |
+|-------|---------|------------|
+| `Address` | Delivery address | `line1` 3–120 characters, `city` at least 2 characters, `pincode` matches `^[1-9][0-9]{5}$` |
+| `OrderItem` | One product line | `sku` text, `qty` 1–20, `unit_price` a positive `Decimal` with at most 2 decimal places |
+| `OrderCreate` | New order body | `customer_name` 2–60 characters, `phone` matches `^[6-9][0-9]{9}$`, at least one item, `payment_mode` is `PREPAID` or `COD` |
+
+Money uses `Decimal` so values such as `249.50` stay exact and no
+floating-point rounding errors are introduced.
+
+An `OrderCreate` validator calculates the total with
+`sum(item.qty * item.unit_price for item in items)` and applies the payment
+rules:
+
+- **COD:** `cod_amount` is required and must equal the calculated total.
+- **PREPAID:** `cod_amount` must be absent. Sending `null` explicitly is also
+  rejected.
+
+These requests are rejected with `422 Unprocessable Entity`: invalid phone or
+pincode, empty `items`, `qty` outside 1–20, a price that is not positive or has
+more than two decimal places, a missing/wrong `cod_amount` for COD, or any
+`cod_amount` for PREPAID. The `422` body lists each failing field and reason, and
+the route logic is not called.
 
 ## Async courier fan-out
 
-`couriers.py` calls the three courier services (`swiftkart`, `dashline` and
-`bluepost`) at the same time instead of one after another.
+`couriers.py` calls `swiftkart`, `dashline` and `bluepost` concurrently:
 
-- **`asyncio.gather`** runs all three HTTP requests concurrently, so the
-  endpoint finishes in roughly the time of the slowest courier instead of the
-  sum of all courier delays.
-- **`return_exceptions=True`** ensures that an unexpected error from one
-  courier is collected as a failure and does not cancel the other results.
-- **`asyncio.Semaphore`** caps how many courier calls may run at once. The limit
-  is `MAX_CONCURRENT_CALLS` in `couriers.py` (default 10).
-- **One shared `httpx.AsyncClient`** is created in the lifespan handler when the
-  application starts and closed when it stops. It is injected with `Depends`
-  and reused for every request, so connections are not recreated per call.
-- **Timeouts** come from `COURIER_TIMEOUT_SECONDS` and are applied to every
-  outbound request. A timeout is reported separately as
-  `timeout after 2.0s`, while other HTTP problems are reported as
+- **`asyncio.gather`** overlaps the three calls, so the endpoint takes roughly
+  as long as the slowest courier instead of the sum of all delays.
+- **`return_exceptions=True`** collects an unexpected error as a failure without
+  cancelling the other results.
+- **`asyncio.Semaphore`** caps concurrent calls. The limit is
+  `MAX_CONCURRENT_CALLS` in `couriers.py` (`10`).
+- **One shared `httpx.AsyncClient`** is created in the lifespan handler, closed
+  on shutdown and injected with `Depends`, so connections are reused.
+- **Timeouts** come from `COURIER_TIMEOUT_SECONDS` and apply to every request.
+  Timeouts are reported as `timeout after 2.0s`; other HTTP problems as
   `courier request failed`.
 
-Reference values derived from the simulated delays SwiftKart `0.6 s`, DashLine
-`0.7 s` and BluePost `0.5 s`:
-
-| Execution style | Reference duration |
-|-----------------|-------------------:|
-| Sequential | about 1.8 seconds (the sum of the delays) |
-| Concurrent | about 0.7 seconds (the slowest courier) |
-
-These are calculated examples, not benchmark results. During M7 development one
-concurrent request was informally recorded at about `0.75 s`. The machine,
-operating system and measurement method were not documented, so that value is a
-one-off observation rather than a controlled or reproducible benchmark. No new
-timing measurements are claimed here.
+With the simulated delays SwiftKart `0.6 s`, DashLine `0.7 s` and BluePost
+`0.5 s`, a sequential run takes about 1.8 seconds while a concurrent run takes
+about 0.7 seconds (the slowest courier). These are calculated examples: a
+development observation of about `0.75 s` for one concurrent request was not
+recorded with a documented machine or method, so it is illustrative rather than
+a reproducible benchmark.
 
 ## Fake courier server
 
-`tracking_api/fake_couriers/app.py` is a separate FastAPI application that
-simulates the three courier partners. It is intentionally isolated from the
-production routes:
-
-- `GET /health` confirms that the fake server is running.
-- `GET /{courier}/track/{order_id}` returns a tracking payload after an
-  artificial delay. Unknown courier names return `404`.
-
-Delays and failures are controlled with environment variables:
+`tracking_api/fake_couriers/app.py` is a separate FastAPI app that simulates the
+three couriers. `GET /health` confirms that it is running, and
+`GET /{courier}/track/{order_id}` returns a tracking payload after an artificial
+delay. Unknown courier names return `404`.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `FAKE_COURIER_DELAY_SECONDS` | _(unset)_ | Global delay for every courier; overrides the per-courier values when set |
-| `FAKE_COURIER_SWIFTKART_DELAY_SECONDS` | `0.6` | Delay for SwiftKart |
-| `FAKE_COURIER_DASHLINE_DELAY_SECONDS` | `0.7` | Delay for DashLine |
-| `FAKE_COURIER_BLUEPOST_DELAY_SECONDS` | `0.5` | Delay for BluePost |
+| `FAKE_COURIER_DELAY_SECONDS` | _(unset)_ | Global delay; overrides the per-courier values |
+| `FAKE_COURIER_SWIFTKART_DELAY_SECONDS` | `0.6` | SwiftKart delay |
+| `FAKE_COURIER_DASHLINE_DELAY_SECONDS` | `0.7` | DashLine delay |
+| `FAKE_COURIER_BLUEPOST_DELAY_SECONDS` | `0.5` | BluePost delay |
 | `FAKE_COURIER_FAILURE_RATE` | `0.0` | Probability from `0.0` to `1.0` that a request returns `503` |
 
-For example, start it with a short global delay or with failures switched on:
+Set `FAKE_COURIER_FAILURE_RATE=1.0` before starting the server to make every
+courier return `503`, which exercises the `COURIER_UNAVAILABLE` response.
 
-```cmd
-set FAKE_COURIER_DELAY_SECONDS=0.1
-uvicorn tracking_api.fake_couriers.app:app --port 9000
-```
+### Blocking, threaded and async demos
 
-```cmd
-set FAKE_COURIER_FAILURE_RATE=0.5
-uvicorn tracking_api.fake_couriers.app:app --port 9000
-```
-
-A failure rate of `1.0` makes every courier return `503`, which is useful for
-checking the `COURIER_UNAVAILABLE` response of the tracking endpoint.
-
-### Async comparison demos
-
-The demo routes exist only to compare blocking and non-blocking outbound calls.
-They are separate from the production tracking endpoint and call the fake
-courier server directly:
+These routes are separate from the production tracking endpoint and call the
+fake courier server directly:
 
 | Route | What it demonstrates |
 |-------|----------------------|
-| `GET /demo/blocking/{order_id}` | Calls `requests.get` inside an `async def`, which blocks the event loop |
-| `GET /demo/to-thread/{order_id}` | Runs the same blocking calls with `asyncio.to_thread` and `asyncio.gather` |
-| `GET /demo/async/{order_id}` | Uses the shared `httpx.AsyncClient`, the same approach as the production endpoint |
+| `GET /demo/blocking/{order_id}` | `requests.get` inside an `async def`, blocking the event loop |
+| `GET /demo/to-thread/{order_id}` | The same blocking calls with `asyncio.to_thread` and `asyncio.gather` |
+| `GET /demo/async/{order_id}` | The shared `httpx.AsyncClient`, as used by the tracking endpoint |
 
 ```cmd
 curl -s http://localhost:8000/demo/async/ORD-1001
 ```
 
-With the default delays, the expected reference values are:
+With the default delays, blocking takes about `1.8 s` (`0.6 + 0.7 + 0.5`) while
+the threaded and async demos take about `0.7 s`. These are reference values, not
+controlled benchmarks.
 
-- **Blocking:** about `1.8 s`, because the delays are added together
-  (`0.6 + 0.7 + 0.5`).
-- **Threaded or async:** about `0.7 s`, limited by the slowest courier.
+The blocking demo blocks the whole service, not only its own request. During
+development, 20 concurrent tracking calls produced these recorded observations:
 
-The M7 development notes recorded single-request results consistent with these
-reference values. The exact environment and measurement method were not
-recorded, so treat the numbers as illustrative rather than reproducible
-benchmarks.
-
-### Load behaviour
-
-The blocking demo blocks the whole server process, not only its own request. To
-show the effect, 20 tracking requests were sent at the same time and `/health`
-was measured while they were still running. The following values are the
-observations that were previously recorded during M7 development with the
-default delays:
-
-| Mode | `/health` latency during 20 concurrent tracking calls |
-|------|------------------------------------------------------:|
-| Blocking | about `37 s` (the event loop was blocked) |
+| Mode | `/health` latency during the calls |
+|------|-----------------------------------:|
+| Blocking | about `37 s` (event loop blocked) |
 | `asyncio.to_thread` | p95 `~87 ms` |
 | Async (`httpx`) | p95 `~247 ms` |
 
-Hardware, operating-system and measurement-tool details were not recorded for
-those observations, so they are not controlled benchmark results and may not be
-reproducible.
+Hardware and measurement details were not recorded, and the workloads are not
+equivalent (three sequential calls versus overlapping calls), so these figures
+describe the demos rather than a like-for-like benchmark. The blocking demo uses
+`requests` only to illustrate the problem; no `/v1` route uses it.
 
-The blocking figure follows directly from the synchronous `requests` call: while
-it runs, no other request can be handled. The threaded and async modes stayed in
-the milliseconds-to-small-hundreds-of-milliseconds range, so the server kept
-responding.
+## Signed courier webhooks
 
-Sequential blocking requests and concurrent asynchronous requests are not
-necessarily equivalent workloads. The blocking demo deliberately performs
-three synchronous calls one after another, while the async path overlaps them;
-the load observations also change how many requests the server can handle at
-once. The numbers should therefore be read as descriptions of the demos, not as
-a like-for-like performance comparison. No new measurements were taken for M8.
+A webhook is an HTTP callback: the courier sends a `POST` request when a
+shipment is picked up, moves in transit, goes out for delivery or is delivered,
+instead of the store polling every courier.
 
-> The blocking demo uses `requests` only to illustrate the problem. Production
-> code uses `httpx.AsyncClient`; no `/v1` route uses `requests`.
-
-## Signed courier webhooks (M8)
-
-### What is a courier webhook?
-
-A webhook is an HTTP callback. Instead of the store polling every courier for
-status changes, the courier sends a `POST` request to the API when something
-happens to a shipment, such as pickup, transit, out-for-delivery or delivery.
-
-### Why signature verification is needed
+### Why signatures are required
 
 The webhook URL is reachable by other clients, so anyone could send a fake
-"delivered" event. Each event is therefore signed with a shared secret:
+"delivered" event. Every event is therefore signed:
 
-- The courier calculates an HMAC-SHA256 digest over the exact raw request body.
-- The digest is sent in the `X-Signature` header.
-- The API recalculates the digest with `WEBHOOK_SECRET` and compares both
-  values with `hmac.compare_digest`.
+- The courier signs the exact raw body with HMAC-SHA256 and sends the digest in
+  `X-Signature`.
+- The API recalculates it with `WEBHOOK_SECRET` and compares both values with
+  `hmac.compare_digest`.
 - A missing or invalid signature is rejected with `401` before the body is
   parsed, so an unverified event can never update an order.
 
-The secret itself is never included in responses or logs. The webhook endpoint
-also keeps the same `X-API-Key` protection as every other `/v1` route.
+The secret is never returned or logged, and the endpoint also requires
+`X-API-Key` like every other `/v1` route.
 
-### Endpoint and required headers
-
-`POST /v1/webhooks/courier`
+### Endpoint, headers and signing
 
 | Header | Required | Value |
 |--------|----------|-------|
 | `X-API-Key` | yes | One of the configured API keys |
-| `X-Signature` | yes | `sha256=<64 lowercase or uppercase hex characters>` |
+| `X-Signature` | yes | `sha256=<64 hex characters>` |
 | `Content-Type` | recommended | `application/json` |
 
-### How the raw body is signed
-
-The signature is the hexadecimal HMAC-SHA256 of the exact bytes in the request
-body, using `WEBHOOK_SECRET` as the key:
+The signature is the hexadecimal HMAC-SHA256 of the exact request-body bytes,
+using `WEBHOOK_SECRET` as the key:
 
 ```python
 signature = "sha256=" + hmac.new(
-    WEBHOOK_SECRET.encode("utf-8"),
-    raw_body,
-    hashlib.sha256,
+    WEBHOOK_SECRET.encode("utf-8"), raw_body, hashlib.sha256
 ).hexdigest()
 ```
 
-Whitespace and field order matter: the header must be calculated from the same
-bytes that are sent. Re-encoding the JSON before sending it can invalidate the
-signature.
+Whitespace and field order matter: the header must be calculated from the exact
+bytes that are sent. Re-encoding the JSON can invalidate the signature.
 
-### Request payload
+Send the event with the digest:
+
+```cmd
+curl -i -X POST http://localhost:8000/v1/webhooks/courier -H "Content-Type: application/json" -H "X-API-Key: key-123" -H "X-Signature: sha256=<hex_digest>" --data-binary @event.json
+```
+
+A new event returns `202` with `{"accepted": true}`; a repeat returns `202` with
+`{"accepted": true, "duplicate": true}`. A missing or invalid API key or
+signature returns `401`, and an invalid body returns `422`.
+
+### Payload and responses
 
 ```json
 {
@@ -543,67 +423,37 @@ signature.
 | `status` | `PICKED_UP`, `IN_TRANSIT`, `OUT_FOR_DELIVERY` or `DELIVERED` |
 | `occurred_at` | ISO 8601 timestamp parsed as a `datetime` |
 
-The status values reuse the courier statuses already used by the fake courier
-server and add `DELIVERED` for webhook events. An unknown status returns `422`.
-
-### Responses
-
 | Situation | Status | Body |
 |-----------|--------|------|
 | New event accepted | `202` | `{"accepted": true}` |
 | Duplicate event ignored | `202` | `{"accepted": true, "duplicate": true}` |
-| Missing or invalid `X-Signature` | `401` | M5 error with code `INVALID_SIGNATURE` |
-| Missing or incorrect `X-API-Key` | `401` | M5 error with code `UNAUTHORIZED` |
-| Invalid JSON, missing field or unknown status | `422` | M5 error with code `VALIDATION_ERROR` |
+| Missing or invalid `X-Signature` | `401` | Error code `INVALID_SIGNATURE` |
+| Missing or incorrect `X-API-Key` | `401` | Error code `UNAUTHORIZED` |
+| Invalid JSON, missing field or unknown status | `422` | Error code `VALIDATION_ERROR` |
 
-Example validation error:
+### Background processing and duplicates
 
-```json
-{
-  "error": {
-    "code": "VALIDATION_ERROR",
-    "message": "Request validation failed",
-    "details": [
-      {
-        "field": "status",
-        "issue": "Input should be 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY' or 'DELIVERED'"
-      }
-    ],
-    "request_id": "req-24bdfc3c"
-  }
-}
-```
+The endpoint uses FastAPI `BackgroundTasks`:
 
-### Background processing
-
-The webhook endpoint uses FastAPI `BackgroundTasks`:
-
-1. Read the raw request body.
-2. Verify `X-Signature` over those exact bytes.
-3. Validate the body with the `WebhookEvent` model.
-4. Reserve the `event_id` in an in-memory event store.
-5. Schedule `process_courier_event` as a background task.
-6. Return `202 Accepted` immediately.
+1. Read the raw body and verify `X-Signature` over those exact bytes.
+2. Validate the body with `WebhookEvent`.
+3. Reserve the `event_id` in an in-memory event store.
+4. Schedule `process_courier_event` as a background task.
+5. Return `202 Accepted` immediately.
 
 The order update happens after the response. It stores the latest courier status
-on the matching order and updates the internal shipment-in-transit flag. The
-public order fields (`order_id`, `status`, `total`) keep their existing shape
-and values. If the order cannot be found, or processing raises an error, the
-failure is logged and the server continues running. A background task never
-tries to send a second HTTP response.
-
-### Duplicate event handling
+on the matching order and updates the internal shipment-in-transit flag; the
+public order fields keep their shape and values. If the order is missing or
+processing fails, the failure is logged and the server keeps running. A
+background task never sends a second HTTP response.
 
 Accepted event IDs are stored in an in-memory `ProcessedEventStore`. The ID is
-reserved under an `asyncio.Lock` before the background task is scheduled, so two
-requests with the same `event_id` cannot both schedule work, even when they
-arrive at almost the same time. A duplicate still receives `202 Accepted`, with
-`"duplicate": true` in the body.
+reserved under a `threading.Lock` before the background task is scheduled, so
+two requests with the same `event_id` cannot both schedule work. A duplicate
+still receives `202 Accepted` with `"duplicate": true`. Event tracking is
+separate from the order repository; no database or Redis is used.
 
-Event tracking is separate from the order repository. No database or Redis is
-used.
-
-### Manual verification
+### Manual webhook verification
 
 Start the API with a known development secret:
 
@@ -613,65 +463,75 @@ set WEBHOOK_SECRET=local-test-secret
 uvicorn tracking_api.main:app --reload
 ```
 
-Create an order and note its ID, for example `ORD-1001`:
-
-```cmd
-curl -i -X POST http://localhost:8000/v1/orders -H "Content-Type: application/json" -H "X-API-Key: key-123" -d @order.json
-```
-
-Save the exact event body without a trailing newline, then calculate its
-signature:
+Create an order as shown in [Create an order](#create-an-order) and note its ID,
+for example `ORD-1001`. Save the exact event body without a trailing newline and
+sign it:
 
 ```cmd
 python -c "open('event.json','wb').write(b'{\"event_id\":\"evt-501\",\"awb\":\"ORD-1001\",\"status\":\"DELIVERED\",\"occurred_at\":\"2026-11-23T14:20:00Z\"}')"
 python -c "import hashlib,hmac,pathlib; body=pathlib.Path('event.json').read_bytes(); print('sha256='+hmac.new(b'local-test-secret',body,hashlib.sha256).hexdigest())"
 ```
 
-Send the event with the printed signature:
+Use the printed signature in place of `<hex_digest>` above. Repeating the same
+body returns a duplicate; removing `X-Signature`, changing one body character or
+using the wrong secret returns `401`.
 
-```cmd
-curl -i -X POST http://localhost:8000/v1/webhooks/courier -H "Content-Type: application/json" -H "X-API-Key: key-123" -H "X-Signature: sha256=<paste-the-digest>" --data-binary @event.json
-```
-
-The first request returns `{"accepted":true}`. Sending the same body again
-returns `{"accepted":true,"duplicate":true}`. Removing `X-Signature`, changing
-one body character, or using the wrong secret returns `401`.
-
-The repository matches the webhook `awb` against the order ID because orders do
-not yet store a separate AWB field. Use `ORD-1001` in the example event to update
-that order; an unknown AWB is accepted with `202` but only a warning is logged.
+The repository matches `awb` against the order ID because orders do not store a
+separate AWB field; an unknown AWB is accepted with `202` but only a warning is
+logged.
 
 ### Limitations
 
-- The processed-event store is in memory, so idempotency history is lost when
-  the application restarts. A replayed event after a restart can be processed
-  again.
-- Background tasks run in the API process. A shutdown can lose work that has
-  been accepted but not finished, and there is no automatic retry queue.
-- An event ID is reserved when the request is accepted. If its background update
-  later fails, retrying the same event ID is treated as a duplicate.
-- The current in-memory orders have no separate AWB field, so `awb` is matched
-  against `order_id` until shipment records are added.
-- `occurred_at` is validated as a timestamp but is not checked for freshness;
+- The processed-event store is in memory, so idempotency history is lost on
+  restart and a replayed event can be processed again.
+- Background tasks run in the API process. Shutdown can lose accepted work, and
+  there is no retry queue.
+- An event ID is reserved on acceptance. If its background update fails,
+  retrying that ID is treated as a duplicate.
+- Orders have no separate AWB field, so `awb` is matched against `order_id`.
+- `occurred_at` is validated as a timestamp but not checked for freshness;
   duplicate protection is based on `event_id`.
+
+## Request tracing and logging
+
+Every response, including errors, contains `X-Request-ID` (the trace ID) and
+`X-Process-Time-ms` (elapsed processing time in milliseconds).
+
+An incoming `X-Request-ID` is kept only when it contains 1–128 characters from
+`A–Z`, `a–z`, `0–9`, dot, underscore, colon or hyphen. Missing or invalid values
+are replaced with a generated ID such as `req-7f3a91`.
+
+The ID is stored in a `contextvars.ContextVar` for the lifetime of the request
+and reset afterwards. This makes it available to middleware, route handlers,
+courier calls, webhook processing, logging and error handlers without passing it
+through every function. Work outside a request uses the fallback ID `-`.
+
+Processing time uses `time.perf_counter()`, a monotonic timer, so clock changes
+do not affect it. The `error.request_id` field always matches the `X-Request-ID`
+header; a response may carry `X-Request-ID: req-7f3a91` and
+`X-Process-Time-ms: 4.12`.
+
+`logging_config.py` installs one request-aware handler. A logging filter reads
+the current request ID and adds it to every record:
+
+```text
+2026-11-22 10:15:02 INFO req-7f3a91 GET /v1/orders/ORD-1001 200 4ms
+```
+
+The same format covers order requests, courier calls, webhook background work
+and errors. The handler is added only once, even if `create_app()` runs more than
+once. API keys, webhook secrets and signatures are never logged. The container
+command passes `--no-access-log` to Uvicorn so each request is logged once by the
+middleware.
 
 ## Error responses
 
-Every failure uses the same JSON structure. The `details` list is included only
-when it helps explain the problem (for example, validation errors).
+Every failure uses the same JSON structure. `details` is included only when it
+helps explain the problem.
 
 ```json
-{
-  "error": {
-    "code": "ERROR_CODE",
-    "message": "Human-readable error message",
-    "details": [],
-    "request_id": "req-example"
-  }
-}
+{"error": {"code": "ERROR_CODE", "message": "Human-readable error message", "request_id": "req-example"}}
 ```
-
-### Error codes
 
 | HTTP status | Code | Meaning |
 |-------------|------|---------|
@@ -680,306 +540,62 @@ when it helps explain the problem (for example, validation errors).
 | `404` | `ORDER_NOT_FOUND` | The requested order does not exist |
 | `404` | `NOT_FOUND` | The requested route does not exist |
 | `409` | `INVALID_ORDER_STATE` | The order cannot be changed in its current state |
-| `422` | `VALIDATION_ERROR` | The request body or query parameters are invalid |
+| `422` | `VALIDATION_ERROR` | Request body or query parameters are invalid |
 | `500` | `INTERNAL` | An unexpected server error occurred |
 | `502` | `COURIER_UNAVAILABLE` | No courier could provide tracking information |
+| `503` | `SERVICE_UNAVAILABLE` | An essential resource is not ready |
 
-### Request IDs
-
-Every response, including successful ones, contains an `X-Request-ID` header.
-The middleware in `middleware.py` keeps an incoming `X-Request-ID` header only
-when it contains 1 to 128 safe characters: letters, digits, dot, underscore,
-colon or hyphen. Missing or invalid values are replaced with a generated ID such
-as `req-7f3a91`. The same ID appears in the response header and in the error
-JSON, which makes it easy to correlate a client error with server logs.
-
-### Examples
-
-Validation error (`422`):
+Validation error example (`422`):
 
 ```json
-{
-  "error": {
-    "code": "VALIDATION_ERROR",
-    "message": "Request validation failed",
-    "details": [
-      {
-        "field": "phone",
-        "issue": "String should match pattern '^[6-9][0-9]{9}$'"
-      }
-    ],
-    "request_id": "req-7f3a91"
-  }
-}
+{"error": {"code": "VALIDATION_ERROR", "message": "Request validation failed", "details": [{"field": "phone", "issue": "String should match pattern '^[6-9][0-9]{9}$'"}], "request_id": "req-7f3a91"}}
 ```
-
-Order not found (`404`):
-
-```json
-{
-  "error": {
-    "code": "ORDER_NOT_FOUND",
-    "message": "Order ORD-9999 not found",
-    "request_id": "req-81bc02"
-  }
-}
-```
-
-Invalid order state (`409`):
-
-```json
-{
-  "error": {
-    "code": "INVALID_ORDER_STATE",
-    "message": "Order cannot be cancelled in its current state",
-    "request_id": "req-example"
-  }
-}
-```
-
-Authentication error (`401`):
-
-```json
-{
-  "error": {
-    "code": "UNAUTHORIZED",
-    "message": "Invalid or missing API key",
-    "request_id": "req-c19d44"
-  }
-}
-```
-
-Unexpected error (`500`):
-
-```json
-{
-  "error": {
-    "code": "INTERNAL",
-    "message": "Internal server error",
-    "request_id": "req-c19d44"
-  }
-}
-```
-
-### Unexpected exceptions
 
 Unexpected exceptions are logged on the server with their traceback. The client
-only receives the generic `INTERNAL` response shown above, so stack traces and
-internal exception messages are never exposed.
-
-## Order storage and API responses
-
-### In-memory repository
-
-Orders are kept in a Python dictionary inside `repository.py`. The repository
-is separate from the FastAPI routes and provides methods to create, find, list
-and cancel orders. This storage is temporary: every restart of the server
-starts with an empty dictionary and the first generated order is `ORD-1001`.
-No database is used at this stage.
-
-### Order creation flow
-
-1. FastAPI validates the request body with the `OrderCreate` model.
-2. The repository calculates the total from the items using `Decimal`.
-3. A sequential order ID such as `ORD-1001` is assigned.
-4. The order status is set to `CREATED` and the order is stored.
-5. The API returns `201 Created` with the public order details and a
-   `Location` header.
-
-### Order statuses and cancellation
-
-New orders start as `CREATED`. Cancelling an order changes its status to
-`CANCELLED`. The repository also tracks an internal "shipment in transit" flag;
-when it is set for an order, cancellation is refused with `409 Conflict`
-because the parcel has already left the warehouse.
-
-### Response models
-
-Endpoints declare `response_model=OrderResponse`. This model exposes only the
-public fields `order_id`, `status` and `total`. Internal information stored in
-the repository, such as customer details, address, items, payment mode and the
-shipment flag, is never included in API responses. Declaring a response model
-also documents the response shape in Swagger UI and guarantees that the actual
-response matches it.
-
-## Order request validation
-
-### What is Pydantic?
-
-Pydantic is a Python library for validating data. A model class describes the
-expected fields and their rules, and Pydantic checks incoming data against those
-rules. FastAPI uses Pydantic models to validate request bodies.
-
-### Why request validation is needed
-
-Without validation, malformed data can reach business logic and storage, where
-it causes confusing errors or corrupted records. Rejecting bad input at the API
-boundary is the standard industry practice: invalid data is stopped before any
-business logic or database operation runs, and the caller receives a clear
-error explaining what is wrong.
-
-### Models
-
-| Model | Purpose | Main rules |
-|-------|---------|------------|
-| `Address` | Delivery address | `line1` 3–120 characters, `city` at least 2 characters, `pincode` must match `^[1-9][0-9]{5}$` |
-| `OrderItem` | One product line | `sku` text, `qty` 1–20, `unit_price` a positive `Decimal` with at most 2 decimal places |
-| `OrderCreate` | Request body for a new order | `customer_name` 2–60 characters, `phone` must match `^[6-9][0-9]{9}$`, at least one item, `payment_mode` is `PREPAID` or `COD` |
-
-Decimal values are used for money so that amounts such as `249.50` stay exact
-and no floating-point rounding errors are introduced.
-
-### COD and PREPAID validation
-
-`OrderCreate` has a Pydantic `model_validator` that runs after the fields are
-validated. It calculates the order total with:
-
-```python
-total = sum(item.qty * item.unit_price for item in items)
-```
-
-Then it applies the payment rules:
-
-- **COD:** `cod_amount` must be supplied and must equal the calculated total.
-- **PREPAID:** `cod_amount` must not be supplied at all. Sending `null`
-  explicitly is also rejected, because the field should be absent.
-
-### Valid example request
-
-```json
-{
-  "customer_name": "Asha",
-  "phone": "9876543210",
-  "address": {
-    "line1": "12 Anna Salai",
-    "city": "Chennai",
-    "pincode": "600002"
-  },
-  "items": [
-    {
-      "sku": "SKU-1",
-      "qty": 2,
-      "unit_price": "249.50"
-    }
-  ],
-  "payment_mode": "COD",
-  "cod_amount": "499.00"
-}
-```
-
-### Invalid examples
-
-These requests are rejected by the models:
-
-- **Invalid phone** – `"phone": "1234567890"` (must start with 6–9 and have 10 digits).
-- **Invalid pincode** – `"pincode": "012345"` (must start with 1–9 and have 6 digits).
-- **Empty items** – `"items": []` (at least one item is required).
-- **Wrong quantity** – `"qty": 0` or `"qty": 21` (allowed range is 1–20).
-- **Wrong price** – `"unit_price": "0"` or `"unit_price": "10.001"` (positive, at most 2 decimal places).
-- **Missing or wrong COD amount** – a COD order without `cod_amount`, or with an amount that does not equal the total.
-- **COD amount on PREPAID** – a PREPAID order that includes `cod_amount`.
-
-### HTTP 422 responses
-
-FastAPI validates request bodies against these Pydantic models automatically.
-When the data is invalid, FastAPI does not call the route logic; it returns
-HTTP `422 Unprocessable Entity` with a JSON body describing each problem, so
-clients can see exactly which field failed and why.
+only receives the generic `500 INTERNAL` response, so stack traces and internal
+messages are never exposed.
 
 ## API documentation
 
-FastAPI generates API documentation directly from the application code, so the
-documentation always matches the implemented endpoints.
+FastAPI generates the OpenAPI schema at `http://localhost:8000/openapi.json` and
+interactive Swagger UI at `http://localhost:8000/docs`.
 
-### OpenAPI
+## Docker
 
-OpenAPI is a standard, machine-readable format that describes an API: its
-endpoints, HTTP methods, parameters, request bodies and responses. FastAPI
-produces this schema automatically.
-
-- Schema: `http://localhost:8000/openapi.json`
-
-### Swagger UI
-
-Swagger UI presents the OpenAPI schema as an interactive web page. Endpoints
-can be inspected and called directly from the browser, without extra tools.
-
-- Interactive documentation: `http://localhost:8000/docs`
-
-## Configuration and API keys
-
-Settings are loaded from environment variables using `pydantic-settings`. The
-application also reads a local `.env` file when one is present. Copy the example
-file once and edit the values:
+The root `Dockerfile` builds a Python 3.12 slim image, installs the application,
+creates a dedicated `app` user and runs Uvicorn as that non-root user on port
+`8000` without `--reload`. Build and run it with configuration passed at runtime;
+secrets are never baked into the image:
 
 ```cmd
-copy .env.example .env
+docker build -t order-tracking-api:1.0.0 .
+docker run --rm -p 8000:8000 -e API_KEYS=key-123 -e WEBHOOK_SECRET=local-test-secret order-tracking-api:1.0.0
 ```
 
-The `.env` file is ignored by Git and must never contain real secrets.
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `API_KEYS` | `key-123` | Comma-separated list of accepted API keys |
-| `COURIER_TIMEOUT_SECONDS` | `2.0` | Timeout for each outgoing courier request (must be greater than 0) |
-| `WEBHOOK_SECRET` | `development-secret-change-me` | Shared HMAC-SHA256 secret for courier webhooks (must not be empty) |
-
-`API_KEYS` is split on commas, so `API_KEYS=key-123,key-456` accepts both keys.
-Empty or invalid values stop the application at startup with a clear validation
-error instead of running with unsafe configuration.
-
-`WEBHOOK_SECRET` must also be non-empty. The default is for local development
-only; use a private value in any shared environment. The API never returns or
-logs this secret.
-
-The fake courier server reads its own `FAKE_COURIER_*` variables; they are
-described in the [fake courier server](#fake-courier-server) section and are
-ignored by the main application.
-
-### API key authentication
-
-Every `/v1` endpoint requires the `X-API-Key` header. The key is checked by a
-reusable FastAPI dependency, so individual route functions never repeat the
-authentication code. `/health` is intentionally public.
-
-Successful request:
+Use `--env-file .env` instead of `-e` to load local variables. Then check the
+public endpoints (`200` expected); protected `/v1` routes still need
+`X-API-Key`:
 
 ```cmd
-curl -i -H "X-API-Key: key-123" http://localhost:8000/v1/orders
+curl -i http://localhost:8000/health
+curl -i http://localhost:8000/ready
 ```
 
-Missing key:
+### Non-root execution
 
-```cmd
-curl -i http://localhost:8000/v1/orders
-```
+The image switches to the `app` user with `USER app`;
+`docker run --rm --entrypoint id order-tracking-api:1.0.0` shows the unprivileged
+user rather than `root`.
 
-```http
-HTTP/1.1 401 Unauthorized
-```
+`.dockerignore` keeps `.git`, `.venv`, `.env`, caches and other local files out
+of the build context. Configuration stays environment-based through `API_KEYS`,
+`WEBHOOK_SECRET` and `COURIER_TIMEOUT_SECONDS`.
 
-Incorrect key:
+The tracking endpoint calls the fake courier server at `127.0.0.1:9000`. Inside a
+container that address refers to the container itself, so tracking needs a
+reachable companion server; the image does not start the fake courier server.
 
-```cmd
-curl -i -H "X-API-Key: wrong-key" http://localhost:8000/v1/orders
-```
+## Development tools
 
-```http
-HTTP/1.1 401 Unauthorized
-```
-
-Error responses never include the configured keys.
-
-## Development tooling
-
-The project is configured for consistent code style and static checks:
-
-```cmd
-ruff check .
-black .
-mypy
-```
-
-- **Ruff** – fast linting
-- **Black** – code formatting (line length 88)
-- **mypy** – static type checking
+Run `ruff check .` for linting, `black .` for formatting (line length 88) and
+`mypy` for static type checking.
