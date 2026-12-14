@@ -37,6 +37,14 @@ class CourierServiceUnavailable(Exception):
         super().__init__(message)
 
 
+class InvalidWebhookSignature(Exception):
+    """Raised when a webhook request has a missing or invalid signature."""
+
+    def __init__(self, message: str = "Invalid or missing webhook signature") -> None:
+        self.message = message
+        super().__init__(message)
+
+
 # Stable error codes for common HTTP statuses raised by FastAPI or Starlette.
 HTTP_ERROR_CODES = {
     400: "BAD_REQUEST",
@@ -115,6 +123,20 @@ async def courier_service_unavailable_handler(
     )
 
 
+async def invalid_webhook_signature_handler(
+    request: Request, exc: InvalidWebhookSignature
+) -> JSONResponse:
+    """Reject a webhook request whose signature could not be verified."""
+    # Only the failure is logged; the secret and the raw body are never logged.
+    logger.warning("Rejected webhook request: %s", exc)
+    return error_response(
+        request,
+        status.HTTP_401_UNAUTHORIZED,
+        "INVALID_SIGNATURE",
+        str(exc),
+    )
+
+
 async def validation_error_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
@@ -169,6 +191,9 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(InvalidOrderState, invalid_order_state_handler)  # type: ignore[arg-type]
     app.add_exception_handler(
         CourierServiceUnavailable, courier_service_unavailable_handler  # type: ignore[arg-type]
+    )
+    app.add_exception_handler(
+        InvalidWebhookSignature, invalid_webhook_signature_handler  # type: ignore[arg-type]
     )
     app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)  # type: ignore[arg-type]

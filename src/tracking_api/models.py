@@ -87,3 +87,25 @@ class TrackingResponse(BaseModel):
     results: list[CourierTrackingResult]
     errors: list[CourierError]
     partial: bool
+
+
+# Courier statuses already used by the fake courier server, plus the delivered
+# status that couriers report through webhooks.
+CourierStatus = Literal["PICKED_UP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED"]
+
+
+class WebhookEvent(BaseModel):
+    """A courier webhook event describing a shipment status change."""
+
+    event_id: str = Field(min_length=1, max_length=128)
+    awb: str = Field(min_length=1, max_length=64)
+    status: CourierStatus
+    occurred_at: datetime
+
+
+class WebhookAcceptedResponse(BaseModel):
+    """Response returned as soon as a webhook event has been accepted."""
+
+    accepted: bool = True
+    # The field is omitted for a new event and set to true for a duplicate.
+    duplicate: bool | None = None

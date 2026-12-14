@@ -26,8 +26,10 @@ class OrderRepository:
             "address": order_data.address.model_dump(),
             "items": [item.model_dump() for item in order_data.items],
             "payment_mode": order_data.payment_mode,
-            # Internal flag used later when courier shipments are added.
+            # Internal flag used when courier shipments update the order.
             "shipment_in_transit": False,
+            # Latest status received from a courier webhook.
+            "shipment_status": None,
         }
         self._orders[order_id] = order
         return order
@@ -58,6 +60,21 @@ class OrderRepository:
         if order is None:
             return False
         order["shipment_in_transit"] = True
+        return True
+
+    def update_shipment_status(self, awb: str, status: str) -> bool:
+        """Store the latest courier status for the matching order.
+
+        Orders do not store a separate AWB field yet, so the shipment reference
+        is matched against the order ID. Returns False when no order matches.
+        """
+        order = self._orders.get(awb)
+        if order is None:
+            return False
+
+        order["shipment_status"] = status
+        # A delivered shipment is no longer in transit.
+        order["shipment_in_transit"] = status != "DELIVERED"
         return True
 
     def is_in_transit(self, order_id: str) -> bool:
