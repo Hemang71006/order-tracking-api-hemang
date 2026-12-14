@@ -14,7 +14,8 @@ class Settings(BaseSettings):
     # "key-123,key-456". NoDecode lets the validator below split it.
     api_keys: Annotated[set[str], NoDecode] = Field(default_factory=lambda: {"key-123"})
     courier_timeout_seconds: PositiveFloat = 2.0
-    webhook_secret: str = "development-secret-change-me"
+    # The shared secret used to verify the signature of courier webhooks.
+    webhook_secret: str = Field(default="development-secret-change-me", min_length=1)
 
     model_config = SettingsConfigDict(
         env_file=".env",

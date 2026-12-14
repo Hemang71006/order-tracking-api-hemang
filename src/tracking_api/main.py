@@ -14,7 +14,12 @@ from tracking_api.couriers import (
     COURIER_NAMES,
     fetch_tracking,
 )
-from tracking_api.deps import get_http_client, get_repository, require_api_key
+from tracking_api.deps import (
+    get_app_settings,
+    get_http_client,
+    get_repository,
+    require_api_key,
+)
 from tracking_api.errors import (
     CourierServiceUnavailable,
     InvalidOrderState,
@@ -24,6 +29,8 @@ from tracking_api.errors import (
 from tracking_api.middleware import RequestIDMiddleware
 from tracking_api.models import OrderCreate, OrderResponse, TrackingResponse
 from tracking_api.repository import OrderRepository
+from tracking_api.webhooks import ProcessedEventStore
+from tracking_api.webhooks import router as webhook_router
 
 # Every route on this router requires a valid X-API-Key header.
 router = APIRouter(
@@ -67,7 +74,7 @@ async def demonstration_to_thread(order_id: str) -> dict[str, Any]:
 async def demonstration_async(
     order_id: str,
     client: httpx.AsyncClient = Depends(get_http_client),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_app_settings),
 ) -> dict[str, Any]:
     """Demonstration: native async HTTP, the production approach."""
     results, errors = await fetch_tracking(
@@ -119,7 +126,7 @@ async def get_order_tracking(
     response: Response,
     repository: OrderRepository = Depends(get_repository),
     client: httpx.AsyncClient = Depends(get_http_client),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_app_settings),
 ) -> TrackingResponse:
     """Fetch tracking information from all couriers concurrently."""
     if repository.get_order(order_id) is None:
@@ -195,6 +202,7 @@ def create_app() -> FastAPI:
     )
     application.state.repository = OrderRepository()
     application.state.settings = settings
+    application.state.processed_events = ProcessedEventStore()
 
     # Give every request an ID and format all errors with one contract.
     application.add_middleware(RequestIDMiddleware)
@@ -208,6 +216,8 @@ def create_app() -> FastAPI:
 
     # All order routes live under the /v1 prefix and require an API key.
     application.include_router(router)
+    # Courier webhooks use the same /v1 API key protection.
+    application.include_router(webhook_router)
     # Demo routes are public and exist only for the async comparison.
     application.include_router(demo_router)
     return application

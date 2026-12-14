@@ -63,12 +63,16 @@ async def fetch_tracking(
     results: list[CourierTrackingResult] = []
     errors: list[CourierError] = []
     for courier, outcome in zip(COURIER_NAMES, outcomes):
-        if isinstance(outcome, BaseException):
+        # Cancellation (and similar BaseException-only signals) must propagate
+        # instead of being reported as an ordinary courier failure.
+        if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+            raise outcome
+        if isinstance(outcome, CourierError):
+            errors.append(outcome)
+        elif isinstance(outcome, Exception):
             errors.append(
                 CourierError(courier=courier, reason="unexpected courier error")
             )
-        elif isinstance(outcome, CourierError):
-            errors.append(outcome)
         else:
             results.append(outcome)
 

@@ -24,13 +24,14 @@ A single API allows the store to:
 
 The service provides a health endpoint, order endpoints for creating,
 retrieving, listing and cancelling orders, and a tracking endpoint that queries
-all courier partners concurrently. A separate fake courier server simulates the
-three partners for local development, together with demo routes that compare
-blocking, threaded and async outbound calls. Order request bodies are validated
-with Pydantic models and orders are stored in memory. Configuration is loaded
-from environment variables, every `/v1` route requires an API key, and all
-failures use one JSON error format with a request ID. The OpenAPI schema and
-Swagger UI are generated automatically by FastAPI.
+all courier partners concurrently. It also accepts signed courier webhooks and
+updates shipment status in the background. A separate fake courier server
+simulates the three partners for local development, together with demo routes
+that compare blocking, threaded and async outbound calls. Order request bodies
+are validated with Pydantic models and orders are stored in memory.
+Configuration is loaded from environment variables, every `/v1` route requires
+an API key, and all failures use one JSON error format with a request ID. The
+OpenAPI schema and Swagger UI are generated automatically by FastAPI.
 
 ## Technology stack
 
@@ -61,7 +62,8 @@ order-tracking-api-hemang/
 │       ├── main.py          # FastAPI app factory, health check and order routes
 │       ├── middleware.py    # Request ID middleware
 │       ├── models.py        # Pydantic request and response models
-│       └── repository.py    # In-memory order storage
+│       ├── repository.py    # In-memory order storage
+│       └── webhooks.py      # Signed courier webhooks and background updates
 ├── .env.example             # Example environment configuration
 ├── .gitignore
 ├── pyproject.toml           # Project metadata and tool configuration
@@ -130,8 +132,9 @@ It listens on `http://localhost:9000`, which is the address used by
 
 ## API endpoints
 
-All `/v1` endpoints require a valid API key in the `X-API-Key` request header.
-The `/health` endpoint is public and does not need a key.
+All `/v1` endpoints, including the courier webhook, require a valid API key in
+the `X-API-Key` request header. The `/health` endpoint is public and does not
+need a key.
 
 ```cmd
 curl -i -H "X-API-Key: key-123" http://localhost:8000/v1/orders
@@ -310,6 +313,24 @@ Example response (`200 OK`):
 The courier services are expected at `http://127.0.0.1:9000`; how to start them
 is described in the [fake courier server](#fake-courier-server) section.
 
+### `POST /v1/webhooks/courier`
+
+Accepts a signed courier status event and schedules the order update in the
+background.
+
+```cmd
+curl -i -X POST http://localhost:8000/v1/webhooks/courier -H "Content-Type: application/json" -H "X-API-Key: key-123" -H "X-Signature: sha256=<hex_digest>" --data-binary @event.json
+```
+
+- `202 Accepted` with `{"accepted": true}` for a new event.
+- `202 Accepted` with `{"accepted": true, "duplicate": true}` for an event that
+  was already accepted.
+- `401` when the `X-API-Key` or `X-Signature` header is missing or invalid.
+- `422` when the JSON body does not match the webhook model.
+
+The full signature, payload and background-processing details are in
+[Signed courier webhooks](#signed-courier-webhooks-m8).
+
 ### HTTP status codes
 
 | Method and path | Success | Errors |
@@ -318,6 +339,7 @@ is described in the [fake courier server](#fake-courier-server) section.
 | `POST /v1/orders` | `201` + `Location` | `401`, `422` |
 | `GET /v1/orders/{order_id}` | `200` | `401`, `404` |
 | `GET /v1/orders/{order_id}/tracking` | `200` + `X-Partial-Result` | `401`, `404`, `502` |
+| `POST /v1/webhooks/courier` | `202` | `401`, `422` |
 | `GET /v1/orders` | `200` + `X-Total-Count` | `401`, `422` |
 | `DELETE /v1/orders/{order_id}` | `204` | `401`, `404`, `409` |
 
@@ -344,17 +366,19 @@ missing or does not match a configured key.
   `timeout after 2.0s`, while other HTTP problems are reported as
   `courier request failed`.
 
-Expected and observed timing with the simulated delays SwiftKart `0.6 s`,
-DashLine `0.7 s` and BluePost `0.5 s`:
+Reference values derived from the simulated delays SwiftKart `0.6 s`, DashLine
+`0.7 s` and BluePost `0.5 s`:
 
-| Execution style | Approximate duration |
-|-----------------|---------------------:|
-| Sequential | 1.8 seconds (expected sum) |
-| Concurrent | 0.7 seconds (expected slowest courier) |
+| Execution style | Reference duration |
+|-----------------|-------------------:|
+| Sequential | about 1.8 seconds (the sum of the delays) |
+| Concurrent | about 0.7 seconds (the slowest courier) |
 
-On this machine, one measured concurrent request took about `0.75 s`, which is
-close to the expected value. The sequential value above is calculated from the
-simulated delays, not measured.
+These are calculated examples, not benchmark results. During M7 development one
+concurrent request was informally recorded at about `0.75 s`. The machine,
+operating system and measurement method were not documented, so that value is a
+one-off observation rather than a controlled or reproducible benchmark. No new
+timing measurements are claimed here.
 
 ## Fake courier server
 
@@ -407,20 +431,24 @@ courier server directly:
 curl -s http://localhost:8000/demo/async/ORD-1001
 ```
 
-With the default delays, one request is expected to take:
+With the default delays, the expected reference values are:
 
 - **Blocking:** about `1.8 s`, because the delays are added together
   (`0.6 + 0.7 + 0.5`).
 - **Threaded or async:** about `0.7 s`, limited by the slowest courier.
 
-These single-request numbers were confirmed by measurement.
+The M7 development notes recorded single-request results consistent with these
+reference values. The exact environment and measurement method were not
+recorded, so treat the numbers as illustrative rather than reproducible
+benchmarks.
 
 ### Load behaviour
 
 The blocking demo blocks the whole server process, not only its own request. To
-show the effect, send 20 tracking requests at the same time and measure
-`/health` while they are still running. The following values were observed on
-this machine with the default delays:
+show the effect, 20 tracking requests were sent at the same time and `/health`
+was measured while they were still running. The following values are the
+observations that were previously recorded during M7 development with the
+default delays:
 
 | Mode | `/health` latency during 20 concurrent tracking calls |
 |------|------------------------------------------------------:|
@@ -428,13 +456,204 @@ this machine with the default delays:
 | `asyncio.to_thread` | p95 `~87 ms` |
 | Async (`httpx`) | p95 `~247 ms` |
 
+Hardware, operating-system and measurement-tool details were not recorded for
+those observations, so they are not controlled benchmark results and may not be
+reproducible.
+
 The blocking figure follows directly from the synchronous `requests` call: while
-it runs, no other request can be handled. The threaded and async modes stay in
-the milliseconds-to-small-hundreds-of-milliseconds range, so the server keeps
-responding. Exact timings depend on the machine and are not guaranteed.
+it runs, no other request can be handled. The threaded and async modes stayed in
+the milliseconds-to-small-hundreds-of-milliseconds range, so the server kept
+responding.
+
+Sequential blocking requests and concurrent asynchronous requests are not
+necessarily equivalent workloads. The blocking demo deliberately performs
+three synchronous calls one after another, while the async path overlaps them;
+the load observations also change how many requests the server can handle at
+once. The numbers should therefore be read as descriptions of the demos, not as
+a like-for-like performance comparison. No new measurements were taken for M8.
 
 > The blocking demo uses `requests` only to illustrate the problem. Production
 > code uses `httpx.AsyncClient`; no `/v1` route uses `requests`.
+
+## Signed courier webhooks (M8)
+
+### What is a courier webhook?
+
+A webhook is an HTTP callback. Instead of the store polling every courier for
+status changes, the courier sends a `POST` request to the API when something
+happens to a shipment, such as pickup, transit, out-for-delivery or delivery.
+
+### Why signature verification is needed
+
+The webhook URL is reachable by other clients, so anyone could send a fake
+"delivered" event. Each event is therefore signed with a shared secret:
+
+- The courier calculates an HMAC-SHA256 digest over the exact raw request body.
+- The digest is sent in the `X-Signature` header.
+- The API recalculates the digest with `WEBHOOK_SECRET` and compares both
+  values with `hmac.compare_digest`.
+- A missing or invalid signature is rejected with `401` before the body is
+  parsed, so an unverified event can never update an order.
+
+The secret itself is never included in responses or logs. The webhook endpoint
+also keeps the same `X-API-Key` protection as every other `/v1` route.
+
+### Endpoint and required headers
+
+`POST /v1/webhooks/courier`
+
+| Header | Required | Value |
+|--------|----------|-------|
+| `X-API-Key` | yes | One of the configured API keys |
+| `X-Signature` | yes | `sha256=<64 lowercase or uppercase hex characters>` |
+| `Content-Type` | recommended | `application/json` |
+
+### How the raw body is signed
+
+The signature is the hexadecimal HMAC-SHA256 of the exact bytes in the request
+body, using `WEBHOOK_SECRET` as the key:
+
+```python
+signature = "sha256=" + hmac.new(
+    WEBHOOK_SECRET.encode("utf-8"),
+    raw_body,
+    hashlib.sha256,
+).hexdigest()
+```
+
+Whitespace and field order matter: the header must be calculated from the same
+bytes that are sent. Re-encoding the JSON before sending it can invalidate the
+signature.
+
+### Request payload
+
+```json
+{
+  "event_id": "evt-501",
+  "awb": "FS123456789",
+  "status": "DELIVERED",
+  "occurred_at": "2026-11-23T14:20:00Z"
+}
+```
+
+| Field | Rules |
+|-------|-------|
+| `event_id` | Non-empty string, at most 128 characters; identifies the event |
+| `awb` | Non-empty string, at most 64 characters; shipment tracking number |
+| `status` | `PICKED_UP`, `IN_TRANSIT`, `OUT_FOR_DELIVERY` or `DELIVERED` |
+| `occurred_at` | ISO 8601 timestamp parsed as a `datetime` |
+
+The status values reuse the courier statuses already used by the fake courier
+server and add `DELIVERED` for webhook events. An unknown status returns `422`.
+
+### Responses
+
+| Situation | Status | Body |
+|-----------|--------|------|
+| New event accepted | `202` | `{"accepted": true}` |
+| Duplicate event ignored | `202` | `{"accepted": true, "duplicate": true}` |
+| Missing or invalid `X-Signature` | `401` | M5 error with code `INVALID_SIGNATURE` |
+| Missing or incorrect `X-API-Key` | `401` | M5 error with code `UNAUTHORIZED` |
+| Invalid JSON, missing field or unknown status | `422` | M5 error with code `VALIDATION_ERROR` |
+
+Example validation error:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "details": [
+      {
+        "field": "status",
+        "issue": "Input should be 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY' or 'DELIVERED'"
+      }
+    ],
+    "request_id": "req-24bdfc3c"
+  }
+}
+```
+
+### Background processing
+
+The webhook endpoint uses FastAPI `BackgroundTasks`:
+
+1. Read the raw request body.
+2. Verify `X-Signature` over those exact bytes.
+3. Validate the body with the `WebhookEvent` model.
+4. Reserve the `event_id` in an in-memory event store.
+5. Schedule `process_courier_event` as a background task.
+6. Return `202 Accepted` immediately.
+
+The order update happens after the response. It stores the latest courier status
+on the matching order and updates the internal shipment-in-transit flag. The
+public order fields (`order_id`, `status`, `total`) keep their existing shape
+and values. If the order cannot be found, or processing raises an error, the
+failure is logged and the server continues running. A background task never
+tries to send a second HTTP response.
+
+### Duplicate event handling
+
+Accepted event IDs are stored in an in-memory `ProcessedEventStore`. The ID is
+reserved under an `asyncio.Lock` before the background task is scheduled, so two
+requests with the same `event_id` cannot both schedule work, even when they
+arrive at almost the same time. A duplicate still receives `202 Accepted`, with
+`"duplicate": true` in the body.
+
+Event tracking is separate from the order repository. No database or Redis is
+used.
+
+### Manual verification
+
+Start the API with a known development secret:
+
+```cmd
+set API_KEYS=key-123
+set WEBHOOK_SECRET=local-test-secret
+uvicorn tracking_api.main:app --reload
+```
+
+Create an order and note its ID, for example `ORD-1001`:
+
+```cmd
+curl -i -X POST http://localhost:8000/v1/orders -H "Content-Type: application/json" -H "X-API-Key: key-123" -d @order.json
+```
+
+Save the exact event body without a trailing newline, then calculate its
+signature:
+
+```cmd
+python -c "open('event.json','wb').write(b'{\"event_id\":\"evt-501\",\"awb\":\"ORD-1001\",\"status\":\"DELIVERED\",\"occurred_at\":\"2026-11-23T14:20:00Z\"}')"
+python -c "import hashlib,hmac,pathlib; body=pathlib.Path('event.json').read_bytes(); print('sha256='+hmac.new(b'local-test-secret',body,hashlib.sha256).hexdigest())"
+```
+
+Send the event with the printed signature:
+
+```cmd
+curl -i -X POST http://localhost:8000/v1/webhooks/courier -H "Content-Type: application/json" -H "X-API-Key: key-123" -H "X-Signature: sha256=<paste-the-digest>" --data-binary @event.json
+```
+
+The first request returns `{"accepted":true}`. Sending the same body again
+returns `{"accepted":true,"duplicate":true}`. Removing `X-Signature`, changing
+one body character, or using the wrong secret returns `401`.
+
+The repository matches the webhook `awb` against the order ID because orders do
+not yet store a separate AWB field. Use `ORD-1001` in the example event to update
+that order; an unknown AWB is accepted with `202` but only a warning is logged.
+
+### Limitations
+
+- The processed-event store is in memory, so idempotency history is lost when
+  the application restarts. A replayed event after a restart can be processed
+  again.
+- Background tasks run in the API process. A shutdown can lose work that has
+  been accepted but not finished, and there is no automatic retry queue.
+- An event ID is reserved when the request is accepted. If its background update
+  later fails, retrying the same event ID is treated as a duplicate.
+- The current in-memory orders have no separate AWB field, so `awb` is matched
+  against `order_id` until shipment records are added.
+- `occurred_at` is validated as a timestamp but is not checked for freshness;
+  duplicate protection is based on `event_id`.
 
 ## Error responses
 
@@ -457,6 +676,7 @@ when it helps explain the problem (for example, validation errors).
 | HTTP status | Code | Meaning |
 |-------------|------|---------|
 | `401` | `UNAUTHORIZED` | API key is missing or incorrect |
+| `401` | `INVALID_SIGNATURE` | Webhook signature is missing or invalid |
 | `404` | `ORDER_NOT_FOUND` | The requested order does not exist |
 | `404` | `NOT_FOUND` | The requested route does not exist |
 | `409` | `INVALID_ORDER_STATE` | The order cannot be changed in its current state |
@@ -467,10 +687,11 @@ when it helps explain the problem (for example, validation errors).
 ### Request IDs
 
 Every response, including successful ones, contains an `X-Request-ID` header.
-The middleware in `middleware.py` keeps an incoming `X-Request-ID` header when
-the client supplies one, otherwise it generates an ID such as `req-7f3a91`. The
-same ID appears in the response header and in the error JSON, which makes it
-easy to correlate a client error with server logs.
+The middleware in `middleware.py` keeps an incoming `X-Request-ID` header only
+when it contains 1 to 128 safe characters: letters, digits, dot, underscore,
+colon or hyphen. Missing or invalid values are replaced with a generated ID such
+as `req-7f3a91`. The same ID appears in the response header and in the error
+JSON, which makes it easy to correlate a client error with server logs.
 
 ### Examples
 
@@ -701,11 +922,15 @@ The `.env` file is ignored by Git and must never contain real secrets.
 |----------|---------|-------------|
 | `API_KEYS` | `key-123` | Comma-separated list of accepted API keys |
 | `COURIER_TIMEOUT_SECONDS` | `2.0` | Timeout for each outgoing courier request (must be greater than 0) |
-| `WEBHOOK_SECRET` | `development-secret-change-me` | Shared secret for future courier webhooks |
+| `WEBHOOK_SECRET` | `development-secret-change-me` | Shared HMAC-SHA256 secret for courier webhooks (must not be empty) |
 
 `API_KEYS` is split on commas, so `API_KEYS=key-123,key-456` accepts both keys.
 Empty or invalid values stop the application at startup with a clear validation
 error instead of running with unsafe configuration.
+
+`WEBHOOK_SECRET` must also be non-empty. The default is for local development
+only; use a private value in any shared environment. The API never returns or
+logs this secret.
 
 The fake courier server reads its own `FAKE_COURIER_*` variables; they are
 described in the [fake courier server](#fake-courier-server) section and are
