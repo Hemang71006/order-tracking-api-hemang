@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # M2: request models and validation rules for order creation.
 
@@ -57,12 +57,31 @@ class OrderCreate(BaseModel):
         return self
 
 
+# Courier statuses already used by the fake courier server, plus the delivered
+# status that couriers report through webhooks.
+CourierStatus = Literal["PICKED_UP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED"]
+
+
 class OrderResponse(BaseModel):
     """Public view of an order returned by the API."""
 
     order_id: str
     status: Literal["CREATED", "CANCELLED"]
+    # Latest courier-reported status, kept separate from the order status. It
+    # stays null until a verified webhook updates the shipment.
+    shipment_status: CourierStatus | None = None
     total: Decimal
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "order_id": "ORD-1001",
+                "status": "CREATED",
+                "shipment_status": "DELIVERED",
+                "total": "499.00",
+            }
+        }
+    )
 
 
 class CourierTrackingResult(BaseModel):
@@ -87,11 +106,6 @@ class TrackingResponse(BaseModel):
     results: list[CourierTrackingResult]
     errors: list[CourierError]
     partial: bool
-
-
-# Courier statuses already used by the fake courier server, plus the delivered
-# status that couriers report through webhooks.
-CourierStatus = Literal["PICKED_UP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED"]
 
 
 class WebhookEvent(BaseModel):

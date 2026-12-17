@@ -27,13 +27,18 @@ def get_http_client(request: Request) -> httpx.AsyncClient:
     return request.app.state.http_client
 
 
-def require_api_key(
-    api_key: str | None = Security(api_key_header),
-    settings: Settings = Depends(get_app_settings),
-) -> None:
-    """Allow the request only when X-API-Key matches a configured key."""
+def check_api_key(api_key: str | None, settings: Settings) -> None:
+    """Raise 401 unless the supplied API key matches a configured key."""
     if api_key is None or api_key not in settings.api_keys:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing API key",
         )
+
+
+def require_api_key(
+    api_key: str | None = Security(api_key_header),
+    settings: Settings = Depends(get_app_settings),
+) -> None:
+    """Allow the request only when X-API-Key matches a configured key."""
+    check_api_key(api_key, settings)

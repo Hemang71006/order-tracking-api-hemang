@@ -162,8 +162,11 @@ The response is `201 Created` with a `Location` header such as
 `/v1/orders/ORD-1001` and the public order fields:
 
 ```json
-{"order_id": "ORD-1001", "status": "CREATED", "total": "499.00"}
+{"order_id": "ORD-1001", "status": "CREATED", "shipment_status": null, "total": "499.00"}
 ```
+
+`shipment_status` stays `null` until a verified courier webhook updates the
+shipment.
 
 ### Read and cancel orders
 
@@ -186,7 +189,7 @@ curl -i -H "X-API-Key: key-123" "http://localhost:8000/v1/orders?status=CREATED&
 ```
 
 ```json
-[{"order_id": "ORD-1001", "status": "CREATED", "total": "499.00"}]
+[{"order_id": "ORD-1001", "status": "CREATED", "shipment_status": null, "total": "499.00"}]
 ```
 
 `X-Total-Count` is the number of matching orders **before** pagination, so the
@@ -248,10 +251,12 @@ New orders start as `CREATED`; cancelling changes the status to `CANCELLED`.
 The repository also keeps an internal shipment-in-transit flag. When it is set,
 cancellation is refused with `409 Conflict`.
 
-Endpoints use `response_model=OrderResponse`, which exposes only `order_id`,
-`status` and `total`. Customer details, address, items, payment mode and the
-shipment flag stay internal. Response models also document the shape in Swagger
-UI and guarantee that responses match it.
+Endpoints use `response_model=OrderResponse`, which exposes `order_id`,
+`status`, `shipment_status` and `total`. Customer details, address, items,
+payment mode and the internal shipment flag stay internal. `shipment_status`
+is `null` until a verified courier webhook updates the shipment. Response
+models also document the shape in Swagger UI and guarantee that responses
+match it.
 
 ### Pydantic validation
 
@@ -442,10 +447,11 @@ The endpoint uses FastAPI `BackgroundTasks`:
 5. Return `202 Accepted` immediately.
 
 The order update happens after the response. It stores the latest courier status
-on the matching order and updates the internal shipment-in-transit flag; the
-public order fields keep their shape and values. If the order is missing or
-processing fails, the failure is logged and the server keeps running. A
-background task never sends a second HTTP response.
+in the public `shipment_status` field on the matching order and updates the
+internal shipment-in-transit flag; `status` still reflects only whether the
+order is `CREATED` or `CANCELLED`. If the order is missing or processing fails,
+the failure is logged and the server keeps running. A background task never
+sends a second HTTP response.
 
 Accepted event IDs are stored in an in-memory `ProcessedEventStore`. The ID is
 reserved under a `threading.Lock` before the background task is scheduled, so
@@ -558,7 +564,10 @@ messages are never exposed.
 ## API documentation
 
 FastAPI generates the OpenAPI schema at `http://localhost:8000/openapi.json` and
-interactive Swagger UI at `http://localhost:8000/docs`.
+interactive Swagger UI at `http://localhost:8000/docs`. Swagger UI documents the
+nullable `shipment_status` field in order responses and shows an editable JSON
+request body, example payload and required `X-Signature` header for the signed
+webhook endpoint.
 
 ## Docker
 

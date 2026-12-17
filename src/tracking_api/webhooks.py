@@ -5,13 +5,14 @@ import hmac
 import logging
 import re
 import threading
+from collections.abc import Callable, Coroutine
+from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
-from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request, Response, status
+from fastapi.routing import APIRoute
 
 from tracking_api.config import Settings
-from tracking_api.deps import get_app_settings, get_repository, require_api_key
+from tracking_api.deps import check_api_key, get_repository, require_api_key
 from tracking_api.errors import InvalidWebhookSignature
 from tracking_api.models import WebhookAcceptedResponse, WebhookEvent
 from tracking_api.repository import OrderRepository
@@ -24,11 +25,58 @@ logger = logging.getLogger(__name__)
 SIGNATURE_PREFIX = "sha256="
 SHA256_HEX_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 
+# Swagger UI documents X-Signature as a required header. The request body is
+# declared on the endpoint with Body(...) so FastAPI generates the schema.
+WEBHOOK_OPENAPI_EXTRA: dict[str, object] = {
+    "parameters": [
+        {
+            "name": "X-Signature",
+            "in": "header",
+            "required": True,
+            "schema": {
+                "type": "string",
+                "pattern": "^sha256=[0-9a-fA-F]{64}$",
+            },
+            "description": (
+                "HMAC-SHA256 digest of the exact request body bytes, prefixed "
+                "with 'sha256='."
+            ),
+        }
+    ],
+}
+
+
+class SignedWebhookRoute(APIRoute):
+    """Verify the API key and raw-body signature before body validation."""
+
+    def get_route_handler(
+        self,
+    ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original_handler = super().get_route_handler()
+
+        async def verify_then_handle(request: Request) -> Response:
+            settings: Settings = request.app.state.settings
+            # Keep the existing order: API key first, then the signature over
+            # the exact bytes before FastAPI parses or validates the JSON body.
+            check_api_key(request.headers.get("X-API-Key"), settings)
+            raw_body = await request.body()
+            _verify_signature(
+                raw_body,
+                request.headers.get("X-Signature"),
+                settings.webhook_secret,
+            )
+            return await original_handler(request)
+
+        return verify_then_handle
+
+
 # All webhook routes use the same API key protection as the other /v1 routes.
 router = APIRouter(
     prefix="/v1/webhooks",
     tags=["webhooks"],
     dependencies=[Depends(require_api_key)],
+    route_class=SignedWebhookRoute,
+    strict_content_type=False,
 )
 
 
@@ -75,15 +123,6 @@ def _verify_signature(
         raise InvalidWebhookSignature()
 
 
-def _parse_event(raw_body: bytes) -> WebhookEvent:
-    """Validate a verified webhook body with the WebhookEvent model."""
-    try:
-        return WebhookEvent.model_validate_json(raw_body)
-    except ValidationError as exc:
-        # Reuse the M5 handler so invalid webhook bodies use the same 422 format.
-        raise RequestValidationError(exc.errors()) from exc
-
-
 def process_courier_event(event: WebhookEvent, repository: OrderRepository) -> None:
     """Update the matching order after the webhook response has been sent."""
     try:
@@ -114,26 +153,38 @@ def process_courier_event(event: WebhookEvent, repository: OrderRepository) -> N
     response_model=WebhookAcceptedResponse,
     response_model_exclude_none=True,
     status_code=status.HTTP_202_ACCEPTED,
+    openapi_extra=WEBHOOK_OPENAPI_EXTRA,
 )
 async def receive_courier_webhook(
-    request: Request,
+    event: Annotated[
+        WebhookEvent,
+        Body(
+            openapi_examples={
+                "delivered": {
+                    "summary": "Delivered courier event",
+                    "value": {
+                        "event_id": "evt-501",
+                        "awb": "ORD-1003",
+                        "status": "DELIVERED",
+                        "occurred_at": "2026-12-17T10:00:00Z",
+                    },
+                }
+            }
+        ),
+    ],
     background_tasks: BackgroundTasks,
-    settings: Settings = Depends(get_app_settings),
     repository: OrderRepository = Depends(get_repository),
     events: ProcessedEventStore = Depends(get_event_store),
 ) -> WebhookAcceptedResponse:
-    """Verify, validate and accept a signed courier webhook event."""
-    # Read the exact bytes that the courier signed.
-    raw_body = await request.body()
-    _verify_signature(
-        raw_body,
-        request.headers.get("X-Signature"),
-        settings.webhook_secret,
-    )
+    """Verify, validate and accept a signed courier webhook event.
 
-    # Only parse the body after the signature has been verified.
-    event = _parse_event(raw_body)
-
+    The request body is a JSON object with ``event_id``, ``awb``, ``status``
+    and ``occurred_at``. It must include the ``X-API-Key`` header and an
+    ``X-Signature`` header containing ``sha256=<hex digest>`` calculated from
+    the exact request body bytes.
+    """
+    # SignedWebhookRoute already verified the signature over the exact raw body
+    # bytes before FastAPI parsed and validated the JSON into WebhookEvent.
     if not events.reserve(event.event_id):
         logger.info("Ignored duplicate webhook event %s", event.event_id)
         return WebhookAcceptedResponse(accepted=True, duplicate=True)
